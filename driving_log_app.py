@@ -691,6 +691,14 @@ with tab_manage:
             with ec12:
                 e_sat = st.text_input("화질 만족도", value=target_row["화질_만족도"])
 
+            ec13, ec14, ec15 = st.columns(3)
+            with ec13:
+                e_temp = st.text_input("기온", value=target_row["기온"])
+            with ec14:
+                e_road_cond = st.text_input("도로 상태", value=target_row["도로_상태"])
+            with ec15:
+                e_tint = st.text_input("창문 / 선팅", value=target_row["창문_선팅"])
+
             e_notes = st.text_area("특이사항", value=target_row["특이사항"], height=85)
             e_regrets = st.text_area("아쉬웠던 점", value=target_row["아쉬웠던_점"], height=85)
             e_next = st.text_area(
@@ -717,6 +725,9 @@ with tab_manage:
                 logs_df.loc[target_idx, "노이즈_조정"] = e_noise.strip()
                 logs_df.loc[target_idx, "날씨"] = e_weather.strip()
                 logs_df.loc[target_idx, "시간대"] = e_time.strip()
+                logs_df.loc[target_idx, "기온"] = e_temp.strip()
+                logs_df.loc[target_idx, "도로_상태"] = e_road_cond.strip()
+                logs_df.loc[target_idx, "창문_선팅"] = e_tint.strip()
                 logs_df.loc[target_idx, "화질_만족도"] = e_sat.strip()
                 logs_df.loc[target_idx, "특이사항"] = e_notes.strip()
                 logs_df.loc[target_idx, "아쉬웠던_점"] = e_regrets.strip()
