@@ -26,6 +26,7 @@ COLUMNS = [
     "가변조리개",
     "셔터속도",
     "ISO_최소_최대",
+    "노출_EV",
     "화이트밸런스",
     "컬러모드",
     "텍스쳐_조정",
@@ -59,6 +60,7 @@ GLARE_OPTIONS = [
 ]
 AUDIO_OPTIONS = [
     "유튜브 오디오 보관함 BGM 위주 (엔진음 배제)",
+    "주행 원음(앰비언트)만",
     "주행 원음(앰비언트) + BGM 믹스",
     "외장 마이크 녹음",
 ]
@@ -103,6 +105,7 @@ def init_form_defaults() -> None:
         "form_aperture_val": "",
         "form_shutter_speed": "1/120s",
         "form_iso_range": "100-800",
+        "form_ev_val": "",
         "form_white_balance": "5200K",
         "form_color_mode": "10-bit H.265 (D-Log M)",
         "form_texture_val": "",
@@ -127,6 +130,7 @@ def apply_record_to_form(row: pd.Series) -> None:
     st.session_state["form_aperture_val"] = row.get("가변조리개") or ""
     st.session_state["form_shutter_speed"] = row.get("셔터속도") or "1/120s"
     st.session_state["form_iso_range"] = row.get("ISO_최소_최대") or "100-800"
+    st.session_state["form_ev_val"] = row.get("노출_EV") or ""
     st.session_state["form_white_balance"] = row.get("화이트밸런스") or "5200K"
     st.session_state["form_color_mode"] = row.get("컬러모드") or "10-bit H.265 (D-Log M)"
     st.session_state["form_texture_val"] = row.get("텍스쳐_조정") or ""
@@ -300,7 +304,7 @@ with tab_create:
 
         st.divider()
         st.subheader("2. 오즈모 액션캠 6 세팅값 (실내 전면유리 뷰 기준)")
-        s1, s2, s3, s4, s5 = st.columns(5)
+        s1, s2, s3 = st.columns(3)
         with s1:
             camera_model = st.text_input("카메라 모델", key="form_camera_model")
         with s2:
@@ -311,6 +315,8 @@ with tab_create:
                 key="form_aperture_val",
                 placeholder="예: f/2.0, Auto",
             )
+
+        s4, s5, s6, s7 = st.columns(4)
         with s4:
             shutter_speed = st.text_input(
                 "셔터 속도",
@@ -323,19 +329,25 @@ with tab_create:
                 key="form_iso_range",
                 placeholder="예: 100-800, 100-1600",
             )
-
-        s6, s7, s8, s9 = st.columns(4)
         with s6:
+            ev_val = st.text_input(
+                "EV (노출 보정)",
+                key="form_ev_val",
+                placeholder="예: -0.3, 0.0, +0.3",
+            )
+        with s7:
             white_balance = st.text_input(
                 "화이트 밸런스 (WB)",
                 key="form_white_balance",
                 placeholder="예: 5200K, 5600K, Auto",
             )
-        with s7:
-            color_mode = st.text_input("컬러 모드 / 비트심도", key="form_color_mode")
+
+        s8, s9, s10 = st.columns(3)
         with s8:
-            fov_mode = st.text_input("화각 (FOV)", key="form_fov_mode")
+            color_mode = st.text_input("컬러 모드 / 비트심도", key="form_color_mode")
         with s9:
+            fov_mode = st.text_input("화각 (FOV)", key="form_fov_mode")
+        with s10:
             eis_mode = st.text_input("손떨림 보정 (EIS)", key="form_eis_mode")
 
         st.markdown("**이미지 조정 (텍스쳐 / 노이즈)**")
@@ -421,6 +433,7 @@ with tab_create:
                     "가변조리개": aperture_val.strip(),
                     "셔터속도": shutter_speed.strip(),
                     "ISO_최소_최대": iso_range.strip(),
+                    "노출_EV": ev_val.strip(),
                     "화이트밸런스": white_balance.strip(),
                     "컬러모드": color_mode.strip(),
                     "텍스쳐_조정": texture_val.strip(),
@@ -456,8 +469,8 @@ with tab_history:
         f1, f2, f3 = st.columns([2, 1, 1])
         with f1:
             keyword = st.text_input(
-                "검색어 (제목, 경로, 조리개, 셔터속도, 텍스쳐, 노이즈, 특이사항)",
-                placeholder="예: f/2.0, 1/120s, 흐림, 반사",
+                "검색어 (제목, 경로, 조리개, 셔터속도, EV, 텍스쳐, 노이즈, 특이사항)",
+                placeholder="예: f/2.0, 1/120s, -0.3, 흐림, 반사",
             )
         with f2:
             weather_filter = st.multiselect(
@@ -514,6 +527,7 @@ with tab_history:
                         "가변조리개": row["가변조리개"],
                         "셔터속도": row["셔터속도"],
                         "ISO": row["ISO_최소_최대"],
+                        "EV": row["노출_EV"],
                         "화이트밸런스": row["화이트밸런스"],
                         "컬러모드": row["컬러모드"],
                         "텍스쳐": row["텍스쳐_조정"],
@@ -552,30 +566,34 @@ with tab_manage:
 
         with st.form("edit_record_form"):
             e_title = st.text_input("영상 제목", value=target_row["영상제목"])
-            ec1, ec2, ec3, ec4, ec5 = st.columns(5)
+            ec1, ec2, ec3 = st.columns(3)
             with ec1:
                 e_res = st.text_input("해상도 / 프레임", value=target_row["해상도_프레임"])
             with ec2:
                 e_aperture = st.text_input("가변조리개", value=target_row["가변조리개"])
             with ec3:
-                e_shutter = st.text_input("셔터 속도", value=target_row["셔터속도"])
+                e_ev = st.text_input("EV (노출 보정)", value=target_row["노출_EV"])
+
+            ec4, ec5, ec6 = st.columns(3)
             with ec4:
-                e_iso = st.text_input("ISO", value=target_row["ISO_최소_최대"])
+                e_shutter = st.text_input("셔터 속도", value=target_row["셔터속도"])
             with ec5:
+                e_iso = st.text_input("ISO", value=target_row["ISO_최소_최대"])
+            with ec6:
                 e_wb = st.text_input("화이트 밸런스", value=target_row["화이트밸런스"])
 
-            ec6, ec7, ec8 = st.columns(3)
-            with ec6:
-                e_color = st.text_input("컬러 모드", value=target_row["컬러모드"])
+            ec7, ec8, ec9 = st.columns(3)
             with ec7:
-                e_texture = st.text_input("텍스쳐", value=target_row["텍스쳐_조정"])
+                e_color = st.text_input("컬러 모드", value=target_row["컬러모드"])
             with ec8:
+                e_texture = st.text_input("텍스쳐", value=target_row["텍스쳐_조정"])
+            with ec9:
                 e_noise = st.text_input("노이즈", value=target_row["노이즈_조정"])
 
-            ec9, ec10 = st.columns(2)
-            with ec9:
-                e_weather = st.text_input("날씨", value=target_row["날씨"])
+            ec10, ec11 = st.columns(2)
             with ec10:
+                e_weather = st.text_input("날씨", value=target_row["날씨"])
+            with ec11:
                 e_post = st.text_input("편집 진행 상태", value=target_row["후반작업_상태"])
 
             e_notes = st.text_area("특이사항", value=target_row["특이사항"], height=100)
@@ -592,6 +610,7 @@ with tab_manage:
                 logs_df.loc[target_idx, "가변조리개"] = e_aperture.strip()
                 logs_df.loc[target_idx, "셔터속도"] = e_shutter.strip()
                 logs_df.loc[target_idx, "ISO_최소_최대"] = e_iso.strip()
+                logs_df.loc[target_idx, "노출_EV"] = e_ev.strip()
                 logs_df.loc[target_idx, "화이트밸런스"] = e_wb.strip()
                 logs_df.loc[target_idx, "컬러모드"] = e_color.strip()
                 logs_df.loc[target_idx, "텍스쳐_조정"] = e_texture.strip()
