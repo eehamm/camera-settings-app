@@ -19,6 +19,7 @@ COLUMNS = [
     "id",
     "촬영일",
     "영상제목",
+    "유튜브_링크",
     "경로_구간",
     "도로_환경",
     "카메라_모델",
@@ -71,7 +72,7 @@ AUDIO_OPTIONS = [
 ]
 
 WEATHER_PILLS = ["맑음", "구름 조금", "흐림", "비", "안개", "눈"]
-TIME_SLOT_PILLS = ["이른 아침", "낮", "해질녘", "야간", "터널 구간"]
+TIME_SLOT_PILLS = ["이른 아침", "아침", "낮", "해질녘", "야간", "터널 구간"]
 SATISFACTION_PILLS = ["1점", "2점", "3점", "4점", "5점"]
 
 
@@ -135,6 +136,7 @@ def require_password() -> None:
 def init_form_defaults() -> None:
     defaults = {
         "form_video_title": "",
+        "form_youtube_url": "",
         "form_road_env": ROAD_ENV_OPTIONS[0],
         "form_route_info": "",
         "form_camera_model": "DJI Osmo Action 6",
@@ -342,6 +344,12 @@ with tab_create:
                 key="form_road_env",
             )
 
+        youtube_url = st.text_input(
+            "YouTube 동영상 링크",
+            key="form_youtube_url",
+            placeholder="예: https://youtu.be/... 또는 https://www.youtube.com/watch?v=...",
+        )
+
         route_info = st.text_input(
             "주행 경로 / 상세 구간",
             key="form_route_info",
@@ -492,6 +500,7 @@ with tab_create:
                     "id": next_record_id(logs_df),
                     "촬영일": shoot_date.isoformat(),
                     "영상제목": video_title.strip(),
+                    "유튜브_링크": youtube_url.strip(),
                     "경로_구간": route_info.strip(),
                     "도로_환경": road_env,
                     "카메라_모델": camera_model.strip(),
@@ -540,7 +549,7 @@ with tab_history:
         f1, f2, f3 = st.columns([2, 1, 1])
         with f1:
             keyword = st.text_input(
-                "검색어 (제목, 경로, 조리개, 셔터속도, EV, 텍스쳐, 노이즈, 특이사항)",
+                "검색어 (제목, 링크, 경로, 조리개, 셔터속도, EV, 텍스쳐, 노이즈, 특이사항)",
                 placeholder="예: f/2.0, 1/120s, -0.3, 흐림, 과노출",
             )
         with f2:
@@ -585,6 +594,8 @@ with tab_history:
             row = filtered_df[filtered_df["id"] == selected_id].iloc[0].to_dict()
             with st.expander("선택한 기록 상세 보기", expanded=True):
                 st.markdown(f"**영상 제목:** {row['영상제목']}")
+                if row["유튜브_링크"]:
+                    st.markdown(f"**YouTube 링크:** [{row['유튜브_링크']}]({row['유튜브_링크']})")
                 st.markdown(
                     f"**촬영일:** {row['촬영일']} | **날씨:** {row['날씨']} | **시간대:** {row['시간대']} | **기온:** {row['기온']}"
                 )
@@ -647,6 +658,7 @@ with tab_manage:
 
         with st.form("edit_record_form"):
             e_title = st.text_input("영상 제목", value=target_row["영상제목"])
+            e_yt = st.text_input("YouTube 동영상 링크", value=target_row["유튜브_링크"])
             ec1, ec2, ec3 = st.columns(3)
             with ec1:
                 e_res = st.text_input("해상도 / 프레임", value=target_row["해상도_프레임"])
@@ -693,6 +705,7 @@ with tab_manage:
 
             if update_btn:
                 logs_df.loc[target_idx, "영상제목"] = e_title.strip()
+                logs_df.loc[target_idx, "유튜브_링크"] = e_yt.strip()
                 logs_df.loc[target_idx, "해상도_프레임"] = e_res.strip()
                 logs_df.loc[target_idx, "가변조리개"] = e_aperture.strip()
                 logs_df.loc[target_idx, "셔터속도"] = e_shutter.strip()
