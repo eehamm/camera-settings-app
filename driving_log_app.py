@@ -37,9 +37,14 @@ COLUMNS = [
     "반사_대시보드",
     "오디오_BGM",
     "날씨",
-    "기온_조도",
+    "시간대",
+    "기온",
+    "도로_상태",
+    "창문_선팅",
     "특이사항",
-    "후반작업_상태",
+    "화질_만족도",
+    "아쉬웠던_점",
+    "다음에_바꿔볼_설정",
     "등록일시",
 ]
 
@@ -64,7 +69,39 @@ AUDIO_OPTIONS = [
     "주행 원음(앰비언트) + BGM 믹스",
     "외장 마이크 녹음",
 ]
-WEATHER_OPTIONS = ["맑음", "구름 조금", "흐림", "비/눈", "안개/박무", "노을/일몰"]
+
+WEATHER_PILLS = ["맑음", "구름 조금", "흐림", "비", "안개", "눈"]
+TIME_SLOT_PILLS = ["이른 아침", "낮", "해질녘", "야간", "터널 구간"]
+SATISFACTION_PILLS = ["1점", "2점", "3점", "4점", "5점"]
+
+
+def render_pill_selector(
+    label: str, options: list[str], key: str, multi: bool = False
+):
+    """Streamlit 버전에 따라 st.pills 또는 st.segmented_control을 사용합니다."""
+    if hasattr(st, "pills"):
+        return st.pills(
+            label,
+            options=options,
+            selection_mode="multi" if multi else "single",
+            key=key,
+        )
+    if hasattr(st, "segmented_control"):
+        return st.segmented_control(
+            label,
+            options=options,
+            selection_mode="multi" if multi else "single",
+            key=key,
+        )
+    if multi:
+        return st.multiselect(label, options=options, key=key)
+    return st.radio(label, options=options, horizontal=True, key=key)
+
+
+def format_pill_value(val) -> str:
+    if isinstance(val, list):
+        return ", ".join(str(x) for x in val if x)
+    return str(val) if val else ""
 
 
 def require_password() -> None:
@@ -115,9 +152,15 @@ def init_form_defaults() -> None:
         "form_filter_mount": "필터 없음 (전면 30% 틴팅 간섭 방지) / 실내 유리 마운트",
         "form_glare_control": GLARE_OPTIONS[0],
         "form_audio_setup": AUDIO_OPTIONS[0],
-        "form_weather": WEATHER_OPTIONS[0],
-        "form_temp_light": "",
+        "form_weather_pill": "맑음",
+        "form_time_slot_pill": "낮",
+        "form_temp": "",
+        "form_road_condition": "",
+        "form_window_tint": "선팅 30%",
         "form_special_notes": "",
+        "form_satisfaction_pill": "4점",
+        "form_regrets": "",
+        "form_next_changes": "",
     }
     for key, val in defaults.items():
         if key not in st.session_state:
@@ -149,6 +192,9 @@ def apply_record_to_form(row: pd.Series) -> None:
     audio_val = row.get("오디오_BGM")
     if audio_val in AUDIO_OPTIONS:
         st.session_state["form_audio_setup"] = audio_val
+
+    if row.get("창문_선팅"):
+        st.session_state["form_window_tint"] = row.get("창문_선팅")
 
 
 def get_conn() -> GSheetsConnection:
@@ -244,7 +290,7 @@ tab_create, tab_history, tab_manage = st.tabs(
 )
 
 # ---------------------------------------------------------
-# 1. 새 세팅 기록 입력 탭 (외부 현장 입력 + 이전 기록 복사)
+# 1. 새 세팅 기록 입력 탭
 # ---------------------------------------------------------
 with tab_create:
     if not logs_df.empty:
@@ -382,38 +428,58 @@ with tab_create:
             )
 
         st.divider()
-        st.subheader("3. 날씨, 특이사항 및 편집 워크플로우")
-        w1, w2, w3 = st.columns([1, 1, 2])
-        with w1:
-            weather = st.selectbox(
-                "날씨",
-                WEATHER_OPTIONS,
-                key="form_weather",
+        st.subheader("3. 그날의 환경")
+        weather_sel = render_pill_selector(
+            "날씨", WEATHER_PILLS, key="form_weather_pill", multi=False
+        )
+        time_slot_sel = render_pill_selector(
+            "시간대", TIME_SLOT_PILLS, key="form_time_slot_pill", multi=False
+        )
+
+        e1, e2, e3 = st.columns(3)
+        with e1:
+            temp_val = st.text_input(
+                "기온", key="form_temp", placeholder="예: 12°C"
             )
-        with w2:
-            temp_light = st.text_input(
-                "기온 / 빛 방향",
-                key="form_temp_light",
-                placeholder="예: 12°C, 오전 순광 / 정오 강한 직사광선",
+        with e2:
+            road_condition = st.text_input(
+                "도로 상태",
+                key="form_road_condition",
+                placeholder="마른 노면, 젖음 등",
             )
-        with w3:
-            post_status = st.multiselect(
-                "편집 및 업로드 진행 상태",
-                [
-                    "아이폰/PC 원본 백업 완료",
-                    "Shutter Encoder 변환 완료",
-                    "다빈치 리졸브 색보정 (Rec.709 / Gamma 2.2)",
-                    "유튜브 오디오 보관함 BGM 삽입",
-                    "썸네일 제작 및 4K 업로드 완료",
-                ],
-                default=["아이폰/PC 원본 백업 완료"],
+        with e3:
+            window_tint = st.text_input(
+                "창문 / 선팅",
+                key="form_window_tint",
+                placeholder="선팅 30%, 닦음 등",
             )
 
         special_notes = st.text_area(
-            "그날의 특이사항 및 세팅 피드백",
+            "특이사항",
             key="form_special_notes",
-            height=110,
-            placeholder="예: 전면 유리 반사 정도, 다빈치 리졸브 색보정 메모, 다음 주행 시 바꿀 세팅 등",
+            height=100,
+            placeholder="터널 출구 과노출, 빛 반사, 앞차 간격 등 그날 있었던 일",
+        )
+
+        st.divider()
+        st.subheader("4. 결과 평가")
+        satisfaction_sel = render_pill_selector(
+            "화질 만족도",
+            SATISFACTION_PILLS,
+            key="form_satisfaction_pill",
+            multi=False,
+        )
+        regrets = st.text_area(
+            "아쉬웠던 점",
+            key="form_regrets",
+            height=95,
+            placeholder="어두움, 흔들림, 눈부심 등",
+        )
+        next_changes = st.text_area(
+            "다음에 바꿔볼 설정",
+            key="form_next_changes",
+            height=95,
+            placeholder="예: EV를 낮춰서 다시 해보기",
         )
 
         submitted = st.form_submit_button("☁️ 구글 시트에 저장", type="primary")
@@ -443,10 +509,15 @@ with tab_create:
                     "필터_마운트": filter_mount.strip(),
                     "반사_대시보드": glare_control,
                     "오디오_BGM": audio_setup,
-                    "날씨": weather,
-                    "기온_조도": temp_light.strip(),
+                    "날씨": format_pill_value(weather_sel),
+                    "시간대": format_pill_value(time_slot_sel),
+                    "기온": temp_val.strip(),
+                    "도로_상태": road_condition.strip(),
+                    "창문_선팅": window_tint.strip(),
                     "특이사항": special_notes.strip(),
-                    "후반작업_상태": " | ".join(post_status),
+                    "화질_만족도": format_pill_value(satisfaction_sel),
+                    "아쉬웠던_점": regrets.strip(),
+                    "다음에_바꿔볼_설정": next_changes.strip(),
                     "등록일시": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 }
                 updated_df = pd.concat(
@@ -459,7 +530,7 @@ with tab_create:
                 st.rerun()
 
 # ---------------------------------------------------------
-# 2. 기록 조회 및 검색 탭 (외부 현장 세팅 참고용)
+# 2. 기록 조회 및 검색 탭
 # ---------------------------------------------------------
 with tab_history:
     st.subheader("저장된 주행 세팅 기록 (현장 세팅 참고)")
@@ -470,7 +541,7 @@ with tab_history:
         with f1:
             keyword = st.text_input(
                 "검색어 (제목, 경로, 조리개, 셔터속도, EV, 텍스쳐, 노이즈, 특이사항)",
-                placeholder="예: f/2.0, 1/120s, -0.3, 흐림, 반사",
+                placeholder="예: f/2.0, 1/120s, -0.3, 흐림, 과노출",
             )
         with f2:
             weather_filter = st.multiselect(
@@ -478,16 +549,16 @@ with tab_history:
                 options=sorted([w for w in logs_df["날씨"].unique() if w]),
             )
         with f3:
-            road_filter = st.multiselect(
-                "도로 환경 필터",
-                options=sorted([r for r in logs_df["도로_환경"].unique() if r]),
+            time_filter = st.multiselect(
+                "시간대 필터",
+                options=sorted([t for t in logs_df["시간대"].unique() if t]),
             )
 
         filtered_df = logs_df.copy()
         if weather_filter:
             filtered_df = filtered_df[filtered_df["날씨"].isin(weather_filter)]
-        if road_filter:
-            filtered_df = filtered_df[filtered_df["도로_환경"].isin(road_filter)]
+        if time_filter:
+            filtered_df = filtered_df[filtered_df["시간대"].isin(time_filter)]
         if keyword.strip():
             kw = keyword.strip().lower()
             mask = filtered_df.apply(
@@ -515,7 +586,10 @@ with tab_history:
             with st.expander("선택한 기록 상세 보기", expanded=True):
                 st.markdown(f"**영상 제목:** {row['영상제목']}")
                 st.markdown(
-                    f"**촬영일:** {row['촬영일']} | **날씨:** {row['날씨']} ({row['기온_조도']}) | **도로:** {row['도로_환경']}"
+                    f"**촬영일:** {row['촬영일']} | **날씨:** {row['날씨']} | **시간대:** {row['시간대']} | **기온:** {row['기온']}"
+                )
+                st.markdown(
+                    f"**도로 상태:** {row['도로_상태']} | **창문/선팅:** {row['창문_선팅']} | **도로 환경:** {row['도로_환경']}"
                 )
                 if row["경로_구간"]:
                     st.markdown(f"**경로/구간:** {row['경로_구간']}")
@@ -537,11 +611,18 @@ with tab_history:
                         "필터/마운트": row["필터_마운트"],
                         "대시보드 반사": row["반사_대시보드"],
                         "오디오/BGM": row["오디오_BGM"],
-                        "편집 진행 상태": row["후반작업_상태"],
                     }
                 )
-                st.markdown("**특이사항 및 피드백**")
+                st.markdown("**그날의 특이사항**")
                 st.write(row["특이사항"] or "(입력된 특이사항 없음)")
+                st.markdown("**결과 평가**")
+                st.write(
+                    {
+                        "화질 만족도": row["화질_만족도"],
+                        "아쉬웠던 점": row["아쉬웠던_점"] or "(없음)",
+                        "다음에 바꿔볼 설정": row["다음에_바꿔볼_설정"] or "(없음)",
+                    }
+                )
 
 # ---------------------------------------------------------
 # 3. 수정 / 삭제 / 백업 탭
@@ -590,13 +671,19 @@ with tab_manage:
             with ec9:
                 e_noise = st.text_input("노이즈", value=target_row["노이즈_조정"])
 
-            ec10, ec11 = st.columns(2)
+            ec10, ec11, ec12 = st.columns(3)
             with ec10:
                 e_weather = st.text_input("날씨", value=target_row["날씨"])
             with ec11:
-                e_post = st.text_input("편집 진행 상태", value=target_row["후반작업_상태"])
+                e_time = st.text_input("시간대", value=target_row["시간대"])
+            with ec12:
+                e_sat = st.text_input("화질 만족도", value=target_row["화질_만족도"])
 
-            e_notes = st.text_area("특이사항", value=target_row["특이사항"], height=100)
+            e_notes = st.text_area("특이사항", value=target_row["특이사항"], height=85)
+            e_regrets = st.text_area("아쉬웠던 점", value=target_row["아쉬웠던_점"], height=85)
+            e_next = st.text_area(
+                "다음에 바꿔볼 설정", value=target_row["다음에_바꿔볼_설정"], height=85
+            )
 
             b1, b2 = st.columns([1, 1])
             with b1:
@@ -616,8 +703,11 @@ with tab_manage:
                 logs_df.loc[target_idx, "텍스쳐_조정"] = e_texture.strip()
                 logs_df.loc[target_idx, "노이즈_조정"] = e_noise.strip()
                 logs_df.loc[target_idx, "날씨"] = e_weather.strip()
-                logs_df.loc[target_idx, "후반작업_상태"] = e_post.strip()
+                logs_df.loc[target_idx, "시간대"] = e_time.strip()
+                logs_df.loc[target_idx, "화질_만족도"] = e_sat.strip()
                 logs_df.loc[target_idx, "특이사항"] = e_notes.strip()
+                logs_df.loc[target_idx, "아쉬웠던_점"] = e_regrets.strip()
+                logs_df.loc[target_idx, "다음에_바꿔볼_설정"] = e_next.strip()
                 save_logs(logs_df)
                 st.success(f"{edit_id} 기록이 구글 시트에 수정되었습니다.")
                 st.rerun()
