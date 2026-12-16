@@ -1,4 +1,5 @@
 import hmac
+import inspect
 import json
 from datetime import date, datetime
 
@@ -7,13 +8,17 @@ import streamlit as st
 from streamlit_gsheets import GSheetsConnection
 
 st.set_page_config(
-    page_title="주행영상 카메라 세팅 기록장 (Google Sheets)",
+    page_title="주행영상 카메라 세팅 기록장",
     page_icon="🚘",
     layout="wide",
 )
 
+# =========================================================
+# 기본 설정
+# =========================================================
 WORKSHEET_NAME = "logs"
-BACKUP_WORKSHEET_NAME = "logs_backup"
+BACKUP_WORKSHEET_NAME = "logs_backup"  # 직전 저장 '이전 상태' 스냅샷
+TRASH_WORKSHEET_NAME = "logs_trash"  # 삭제한 기록 보관(복구 가능)
 
 COLUMNS = [
     "id",
@@ -48,6 +53,7 @@ COLUMNS = [
     "다음에_바꿔볼_설정",
     "등록일시",
 ]
+TRASH_COLUMNS = COLUMNS + ["삭제일시"]
 
 ROUTE_PRESETS = [
     "직접 입력",
@@ -70,30 +76,160 @@ AUDIO_OPTIONS = [
     "주행 원음(앰비언트) + BGM 믹스",
     "외장 마이크 녹음",
 ]
-
 WEATHER_PILLS = ["맑음", "구름 조금", "흐림", "비", "안개", "눈"]
 TIME_SLOT_PILLS = ["이른 아침", "아침", "낮", "해질녘", "야간", "터널 구간"]
 SATISFACTION_PILLS = ["1점", "2점", "3점", "4점", "5점"]
+DEFAULT_FILTER_MOUNT = "필터 없음 (전면 30% 틴팅 간섭 방지) / 실내 유리 마운트"
+
+# Streamlit 버전에 따라 use_container_width / width="stretch" 중 맞는 쪽을 사용
+_stretch_ok = all(
+    "width" in inspect.signature(fn).parameters
+    for fn in (st.button, st.dataframe, st.download_button)
+)
+STRETCH = {"width": "stretch"} if _stretch_ok else {"use_container_width": True}
+
+PAGES = ["📋 기록 목록", "➕ 새 기록", "✏️ 수정 / 삭제", "📊 통계·세팅 찾기", "💾 백업 / 복원"]
 
 
-def render_pill_selector(
-    label: str, options: list[str], key: str, multi: bool = False
-):
+# =========================================================
+# 입력 항목 정의 (새 기록 / 수정 화면이 같은 정의를 공유)
+# =========================================================
+def _text(label, ph="", default=""):
+    return {"kind": "text", "label": label, "ph": ph, "default": default}
+
+
+def _area(label, ph=""):
+    return {"kind": "area", "label": label, "ph": ph, "default": ""}
+
+
+def _select(label, options, default):
+    return {"kind": "select", "label": label, "options": options, "default": default}
+
+
+def _pill(label, options, default):
+    return {"kind": "pill", "label": label, "options": options, "default": default}
+
+
+FIELDS = {
+    "영상제목": _text(
+        "영상 제목 (영문/국문) *",
+        "예: [4K 60fps] Seoul Gangbyeon Expressway POV Drive to Incheon",
+    ),
+    "촬영일": {"kind": "date", "label": "촬영일", "default": ""},
+    "도로_환경": _select("주행 환경", ROAD_ENV_OPTIONS, ROAD_ENV_OPTIONS[0]),
+    "유튜브_링크": _text("YouTube 동영상 링크", "예: https://youtu.be/..."),
+    "경로_구간": _text("주행 경로 / 상세 구간", "예: 계양IC → 김포아라대교 → 올림픽대로"),
+    "카메라_모델": _text("카메라 모델", default="DJI Osmo Action 6"),
+    "해상도_프레임": _text("해상도 / 프레임", default="4K 60fps"),
+    "가변조리개": _text("가변조리개", "예: f/2.0, Auto"),
+    "셔터속도": _text("셔터 속도", "예: 1/120s, 1/240s, Auto", "1/120s"),
+    "ISO_최소_최대": _text("ISO (고정 또는 최소~최대)", "예: 100-800", "100-800"),
+    "노출_EV": _text("EV (노출 보정)", "예: -0.3, 0.0, +0.3"),
+    "화이트밸런스": _text("화이트 밸런스 (WB)", "예: 5200K, Auto", "5200K"),
+    "컬러모드": _text("컬러 모드 / 비트심도", default="10-bit H.265 (D-Log M)"),
+    "화각_FOV": _text("화각 (FOV)", default="Wide (Dewarped)"),
+    "손떨림보정": _text("손떨림 보정 (EIS)", default="RockSteady"),
+    "텍스쳐_조정": _text("텍스쳐 (Texture)", "예: 0, -1, +1, Low, Standard"),
+    "노이즈_조정": _text("노이즈 (Noise Reduction)", "예: 0, -1, +1, Low, High"),
+    "필터_마운트": _text("필터 / 마운트 조건", default=DEFAULT_FILTER_MOUNT),
+    "반사_대시보드": _select("대시보드 반사 억제", GLARE_OPTIONS, GLARE_OPTIONS[0]),
+    "오디오_BGM": _select("오디오 / BGM 방향", AUDIO_OPTIONS, AUDIO_OPTIONS[0]),
+    "날씨": _pill("날씨", WEATHER_PILLS, "맑음"),
+    "시간대": _pill("시간대", TIME_SLOT_PILLS, "낮"),
+    "기온": _text("기온", "예: 12°C"),
+    "도로_상태": _text("도로 상태", "마른 노면, 젖음 등"),
+    "창문_선팅": _text("창문 / 선팅", "선팅 30%, 닦음 등", "선팅 30%"),
+    "특이사항": _area("특이사항", "터널 출구 과노출, 빛 반사, 앞차 간격 등 그날 있었던 일"),
+    "화질_만족도": _pill("화질 만족도", SATISFACTION_PILLS, "4점"),
+    "아쉬웠던_점": _area("아쉬웠던 점", "어두움, 흔들림, 눈부심 등"),
+    "다음에_바꿔볼_설정": _area("다음에 바꿔볼 설정", "예: EV를 낮춰서 다시 해보기"),
+}
+FORM_COLS = [c for c in COLUMNS if c in FIELDS]
+
+# (섹션 제목, [(열 비율, [항목들]), ...])
+LAYOUT = [
+    (
+        "1. 영상 및 주행 기본 정보",
+        [
+            ([2, 1, 1], ["영상제목", "촬영일", "도로_환경"]),
+            ([1], ["유튜브_링크"]),
+            ([1], ["경로_구간"]),
+        ],
+    ),
+    (
+        "2. 카메라 세팅값 (실내 전면유리 뷰 기준)",
+        [
+            ([1, 1, 1], ["카메라_모델", "해상도_프레임", "가변조리개"]),
+            ([1, 1, 1, 1], ["셔터속도", "ISO_최소_최대", "노출_EV", "화이트밸런스"]),
+            ([1, 1, 1], ["컬러모드", "화각_FOV", "손떨림보정"]),
+            ([1, 1], ["텍스쳐_조정", "노이즈_조정"]),
+            ([1, 1, 1], ["필터_마운트", "반사_대시보드", "오디오_BGM"]),
+        ],
+    ),
+    (
+        "3. 그날의 환경",
+        [
+            ([1], ["날씨"]),
+            ([1], ["시간대"]),
+            ([1, 1, 1], ["기온", "도로_상태", "창문_선팅"]),
+            ([1], ["특이사항"]),
+        ],
+    ),
+    (
+        "4. 결과 평가",
+        [([1], ["화질_만족도"]), ([1], ["아쉬웠던_점"]), ([1], ["다음에_바꿔볼_설정"])],
+    ),
+]
+
+# '이 세팅으로 새 기록 만들기' 때 복사해 올 카메라 세팅 항목
+SETTING_COLS = [
+    "카메라_모델",
+    "해상도_프레임",
+    "가변조리개",
+    "셔터속도",
+    "ISO_최소_최대",
+    "노출_EV",
+    "화이트밸런스",
+    "컬러모드",
+    "텍스쳐_조정",
+    "노이즈_조정",
+    "화각_FOV",
+    "손떨림보정",
+    "필터_마운트",
+    "반사_대시보드",
+    "오디오_BGM",
+]
+LIST_COLS = [
+    "id",
+    "촬영일",
+    "영상제목",
+    "경로_구간",
+    "날씨",
+    "시간대",
+    "셔터속도",
+    "ISO_최소_최대",
+    "노출_EV",
+    "화이트밸런스",
+    "화질_만족도",
+]
+
+
+def label_of(col: str) -> str:
+    if col in FIELDS:
+        return FIELDS[col]["label"].replace(" *", "")
+    return col
+
+
+# =========================================================
+# 공통 유틸
+# =========================================================
+def render_pill_selector(label, options, key, multi=False):
     """Streamlit 버전에 따라 st.pills 또는 st.segmented_control을 사용합니다."""
+    mode = "multi" if multi else "single"
     if hasattr(st, "pills"):
-        return st.pills(
-            label,
-            options=options,
-            selection_mode="multi" if multi else "single",
-            key=key,
-        )
+        return st.pills(label, options=options, selection_mode=mode, key=key)
     if hasattr(st, "segmented_control"):
-        return st.segmented_control(
-            label,
-            options=options,
-            selection_mode="multi" if multi else "single",
-            key=key,
-        )
+        return st.segmented_control(label, options=options, selection_mode=mode, key=key)
     if multi:
         return st.multiselect(label, options=options, key=key)
     return st.radio(label, options=options, horizontal=True, key=key)
@@ -105,176 +241,820 @@ def format_pill_value(val) -> str:
     return str(val) if val else ""
 
 
-def require_password() -> None:
-    expected_pw = st.secrets.get("app_password", "")
-    if not expected_pw:
-        return
-
-    if "authenticated" not in st.session_state:
-        st.session_state["authenticated"] = False
-
-    if st.session_state["authenticated"]:
-        return
-
-    st.title("🔒 주행영상 세팅 기록장 잠금")
-    st.caption("외부 접속 보호를 위해 비밀번호를 입력하세요.")
-
-    with st.form("auth_form"):
-        entered_pw = st.text_input("비밀번호", type="password")
-        submit_pw = st.form_submit_button("잠금 해제", type="primary")
-
-    if submit_pw:
-        if hmac.compare_digest(str(entered_pw), str(expected_pw)):
-            st.session_state["authenticated"] = True
-            st.rerun()
-        else:
-            st.error("비밀번호가 올바르지 않습니다.")
-
-    st.stop()
+def clean_cell(v) -> str:
+    """시트에서 읽은 값을 안전한 문자열로 바꿉니다. (빈 칸이 'nan'으로 저장되는 문제 방지)"""
+    if v is None:
+        return ""
+    try:
+        if pd.isna(v):
+            return ""
+    except (TypeError, ValueError):
+        pass
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    s = str(v).strip()
+    if s.lower() in ("nan", "none", "nat"):
+        return ""
+    return s
 
 
-def init_form_defaults() -> None:
-    defaults = {
-        "form_video_title": "",
-        "form_youtube_url": "",
-        "form_road_env": ROAD_ENV_OPTIONS[0],
-        "form_route_info": "",
-        "form_camera_model": "DJI Osmo Action 6",
-        "form_res_fps": "4K 60fps",
-        "form_aperture_val": "",
-        "form_shutter_speed": "1/120s",
-        "form_iso_range": "100-800",
-        "form_ev_val": "",
-        "form_white_balance": "5200K",
-        "form_color_mode": "10-bit H.265 (D-Log M)",
-        "form_texture_val": "",
-        "form_noise_val": "",
-        "form_fov_mode": "Wide (Dewarped)",
-        "form_eis_mode": "RockSteady",
-        "form_filter_mount": "필터 없음 (전면 30% 틴팅 간섭 방지) / 실내 유리 마운트",
-        "form_glare_control": GLARE_OPTIONS[0],
-        "form_audio_setup": AUDIO_OPTIONS[0],
-        "form_weather_pill": "맑음",
-        "form_time_slot_pill": "낮",
-        "form_temp": "",
-        "form_road_condition": "",
-        "form_window_tint": "선팅 30%",
-        "form_special_notes": "",
-        "form_satisfaction_pill": "4점",
-        "form_regrets": "",
-        "form_next_changes": "",
-    }
-    for key, val in defaults.items():
-        if key not in st.session_state:
-            st.session_state[key] = val
+def normalize_date(s: str) -> str:
+    if not s:
+        return ""
+    try:
+        return pd.to_datetime(s).strftime("%Y-%m-%d")
+    except Exception:
+        return s
 
 
-def apply_record_to_form(row: pd.Series) -> None:
-    st.session_state["form_camera_model"] = row.get("카메라_모델") or "DJI Osmo Action 6"
-    st.session_state["form_res_fps"] = row.get("해상도_프레임") or "4K 60fps"
-    st.session_state["form_aperture_val"] = row.get("가변조리개") or ""
-    st.session_state["form_shutter_speed"] = row.get("셔터속도") or "1/120s"
-    st.session_state["form_iso_range"] = row.get("ISO_최소_최대") or "100-800"
-    st.session_state["form_ev_val"] = row.get("노출_EV") or ""
-    st.session_state["form_white_balance"] = row.get("화이트밸런스") or "5200K"
-    st.session_state["form_color_mode"] = row.get("컬러모드") or "10-bit H.265 (D-Log M)"
-    st.session_state["form_texture_val"] = row.get("텍스쳐_조정") or ""
-    st.session_state["form_noise_val"] = row.get("노이즈_조정") or ""
-    st.session_state["form_fov_mode"] = row.get("화각_FOV") or "Wide (Dewarped)"
-    st.session_state["form_eis_mode"] = row.get("손떨림보정") or "RockSteady"
-    st.session_state["form_filter_mount"] = (
-        row.get("필터_마운트")
-        or "필터 없음 (전면 30% 틴팅 간섭 방지) / 실내 유리 마운트"
-    )
-
-    glare_val = row.get("반사_대시보드")
-    if glare_val in GLARE_OPTIONS:
-        st.session_state["form_glare_control"] = glare_val
-
-    audio_val = row.get("오디오_BGM")
-    if audio_val in AUDIO_OPTIONS:
-        st.session_state["form_audio_setup"] = audio_val
-
-    if row.get("창문_선팅"):
-        st.session_state["form_window_tint"] = row.get("창문_선팅")
-
-
-def get_conn() -> GSheetsConnection:
-    return st.connection("gsheets", type=GSheetsConnection)
-
-
-def normalize_df(df: pd.DataFrame | None) -> pd.DataFrame:
+def normalize_df(df, columns=None) -> pd.DataFrame:
+    columns = columns or COLUMNS
     if df is None or df.empty:
-        return pd.DataFrame(columns=COLUMNS)
-    clean_df = df.copy().astype(str).fillna("")
-    for col in COLUMNS:
-        if col not in clean_df.columns:
-            clean_df[col] = ""
-    return clean_df[COLUMNS]
+        return pd.DataFrame(columns=columns)
+    out = df.copy()
+    for col in columns:
+        if col not in out.columns:
+            out[col] = ""
+    out = out[columns]
+    mapper = out.map if hasattr(out, "map") else out.applymap
+    out = mapper(clean_cell)
+    if "촬영일" in out.columns:
+        out["촬영일"] = out["촬영일"].map(normalize_date)
+    out = out[~(out == "").all(axis=1)]  # 완전히 빈 줄만 제거
+    return out.reset_index(drop=True)
 
 
-def load_logs() -> pd.DataFrame:
-    conn = get_conn()
-    try:
-        raw_df = conn.read(worksheet=WORKSHEET_NAME, ttl=0)
-        return normalize_df(raw_df)
-    except Exception:
-        empty_df = pd.DataFrame(columns=COLUMNS)
-        try:
-            conn.create(worksheet=WORKSHEET_NAME, data=empty_df)
-        except Exception:
-            pass
-        return empty_df
-
-
-def sync_backup_snapshot(conn: GSheetsConnection, prepared: pd.DataFrame) -> None:
-    try:
-        conn.update(worksheet=BACKUP_WORKSHEET_NAME, data=prepared)
-    except Exception:
-        try:
-            conn.create(worksheet=BACKUP_WORKSHEET_NAME, data=prepared)
-        except Exception as backup_err:
-            st.toast(f"백업 시트 갱신 중 알림: {backup_err}", icon="⚠️")
-
-
-def save_logs(df: pd.DataFrame) -> None:
-    conn = get_conn()
-    prepared = normalize_df(df)
-    conn.update(worksheet=WORKSHEET_NAME, data=prepared)
-    sync_backup_snapshot(conn, prepared)
-    st.cache_data.clear()
+def score_series(df: pd.DataFrame) -> pd.Series:
+    return pd.to_numeric(df["화질_만족도"].str.extract(r"(\d)")[0], errors="coerce")
 
 
 def next_record_id(df: pd.DataFrame) -> str:
-    if df.empty:
-        return "LOG-0001"
     nums = []
     for val in df["id"]:
         try:
             nums.append(int(str(val).split("-")[-1]))
         except ValueError:
             continue
-    next_num = (max(nums) + 1) if nums else len(df) + 1
-    return f"LOG-{next_num:04d}"
+    return f"LOG-{(max(nums) + 1) if nums else len(df) + 1:04d}"
 
 
+def now_str() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def require_password() -> None:
+    expected_pw = st.secrets.get("app_password", "")
+    if not expected_pw:
+        return
+    if "authenticated" not in st.session_state:
+        st.session_state["authenticated"] = False
+    if st.session_state["authenticated"]:
+        return
+
+    st.title("🔒 주행영상 세팅 기록장 잠금")
+    st.caption("외부 접속 보호를 위해 비밀번호를 입력하세요.")
+    with st.form("auth_form"):
+        entered_pw = st.text_input("비밀번호", type="password")
+        submit_pw = st.form_submit_button("잠금 해제", type="primary")
+    if submit_pw:
+        if hmac.compare_digest(str(entered_pw), str(expected_pw)):
+            st.session_state["authenticated"] = True
+            st.rerun()
+        else:
+            st.error("비밀번호가 올바르지 않습니다.")
+    st.stop()
+
+
+# =========================================================
+# 구글 시트 입출력 (안전 저장 로직)
+#  - 읽기에 실패하면 '빈 데이터'로 간주하지 않고 중단합니다.
+#  - 저장 직전에 시트를 다시 읽어서 그 위에 '추가/변경'만 합니다.
+#  - 저장 전 상태를 logs_backup 에 남기고, 저장 후 건수를 검증합니다.
+#  - 삭제한 기록은 logs_trash 로 이동합니다.
+# =========================================================
+def get_conn() -> GSheetsConnection:
+    return st.connection("gsheets", type=GSheetsConnection)
+
+
+def load_logs(fresh: bool = False) -> pd.DataFrame:
+    raw = get_conn().read(worksheet=WORKSHEET_NAME, ttl=0 if fresh else 60)
+    return normalize_df(raw)
+
+
+def fresh_logs_for_write(expected_min_rows: int) -> pd.DataFrame:
+    old = load_logs(fresh=True)
+    if len(old) < expected_min_rows:
+        raise RuntimeError(
+            f"시트에서 읽은 기록 수({len(old)}건)가 화면 기준({expected_min_rows}건)보다 적어 "
+            "안전을 위해 저장을 중단했습니다. [🔄 새로고침] 후 다시 시도해 주세요."
+        )
+    return old
+
+
+def commit_logs(old: pd.DataFrame, new: pd.DataFrame, expected_delta: int) -> None:
+    if len(new) != len(old) + expected_delta:
+        raise RuntimeError("저장할 기록 수가 예상과 달라 저장을 중단했습니다. (데이터는 그대로입니다)")
+
+    conn = get_conn()
+    if not old.empty:  # 비어 있는 상태로 기존 백업을 덮어쓰지 않습니다.
+        try:
+            conn.update(worksheet=BACKUP_WORKSHEET_NAME, data=old)
+        except Exception:
+            try:
+                conn.create(worksheet=BACKUP_WORKSHEET_NAME, data=old)
+            except Exception as e:
+                raise RuntimeError(
+                    "백업 시트에 이전 상태를 남기지 못해 저장을 중단했습니다. (데이터는 그대로입니다)"
+                ) from e
+
+    conn.update(worksheet=WORKSHEET_NAME, data=normalize_df(new))
+    st.cache_data.clear()
+
+    check = load_logs(fresh=True)
+    if len(check) != len(new):
+        raise RuntimeError(
+            f"저장 후 확인에서 건수가 맞지 않습니다 (기대 {len(new)}건 / 시트 {len(check)}건). "
+            "[💾 백업 / 복원]에서 백업 시트를 확인해 주세요."
+        )
+
+
+def add_record(values: dict, expected_min: int) -> str:
+    old = fresh_logs_for_write(expected_min)
+    rec = {c: values.get(c, "") for c in FORM_COLS}
+    rec["id"] = next_record_id(old)
+    rec["등록일시"] = now_str()
+    new = pd.concat([old, pd.DataFrame([rec])[COLUMNS]], ignore_index=True)
+    commit_logs(old, new, 1)
+    return rec["id"]
+
+
+def update_record(rid: str, changes: dict, expected_min: int) -> None:
+    old = fresh_logs_for_write(expected_min)
+    matches = old.index[old["id"] == rid]
+    if len(matches) != 1:
+        raise RuntimeError(f"시트에서 {rid} 기록을 찾지 못했습니다. 새로고침 후 다시 시도해 주세요.")
+    new = old.copy()
+    for col, (_, newv) in changes.items():  # 바뀐 항목만 갱신
+        new.loc[matches[0], col] = newv
+    commit_logs(old, new, 0)
+
+
+def append_to_trash(conn, row_dict: dict) -> None:
+    row = {c: row_dict.get(c, "") for c in COLUMNS}
+    row["삭제일시"] = now_str()
+    new_row = pd.DataFrame([row])[TRASH_COLUMNS]
+    try:
+        trash = normalize_df(conn.read(worksheet=TRASH_WORKSHEET_NAME, ttl=0), TRASH_COLUMNS)
+    except Exception:
+        try:
+            conn.create(worksheet=TRASH_WORKSHEET_NAME, data=new_row)
+            return
+        except Exception as e:
+            raise RuntimeError("휴지통 시트를 읽거나 만들지 못해 삭제를 중단했습니다. (기록은 그대로입니다)") from e
+    conn.update(
+        worksheet=TRASH_WORKSHEET_NAME,
+        data=pd.concat([trash, new_row], ignore_index=True)[TRASH_COLUMNS],
+    )
+
+
+def delete_record(rid: str, expected_min: int) -> None:
+    old = fresh_logs_for_write(expected_min)
+    matches = old.index[old["id"] == rid]
+    if len(matches) != 1:
+        raise RuntimeError(f"시트에서 {rid} 기록을 찾지 못했습니다.")
+    append_to_trash(get_conn(), old.loc[matches[0]].to_dict())
+    new = old.drop(index=matches[0]).reset_index(drop=True)
+    commit_logs(old, new, -1)
+
+
+def merge_records(rows_df: pd.DataFrame, expected_min: int) -> int:
+    old = fresh_logs_for_write(expected_min)
+    rows_df = rows_df[rows_df["id"] != ""]
+    rows = rows_df[~rows_df["id"].isin(old["id"])]
+    if rows.empty:
+        raise RuntimeError("추가할 새 기록이 없습니다. (이미 있는 ID는 건너뜁니다)")
+    new = pd.concat([old, rows], ignore_index=True)
+    commit_logs(old, new, len(rows))
+    return len(rows)
+
+
+def restore_from_backup(backup_df: pd.DataFrame, expected_min: int) -> None:
+    old = fresh_logs_for_write(0)
+    commit_logs(old, backup_df, len(backup_df) - len(old))
+
+
+def restore_from_trash(trash_idx: int, expected_min: int) -> str:
+    conn = get_conn()
+    trash = normalize_df(conn.read(worksheet=TRASH_WORKSHEET_NAME, ttl=0), TRASH_COLUMNS)
+    row = trash.loc[trash_idx]
+    old = fresh_logs_for_write(expected_min)
+    rec = {c: row[c] for c in COLUMNS}
+    if rec["id"] in set(old["id"]):
+        rec["id"] = next_record_id(old)
+    new = pd.concat([old, pd.DataFrame([rec])[COLUMNS]], ignore_index=True)
+    commit_logs(old, new, 1)
+    remaining = trash.drop(index=trash_idx).reset_index(drop=True)
+    conn.update(worksheet=TRASH_WORKSHEET_NAME, data=remaining[TRASH_COLUMNS])
+    return rec["id"]
+
+
+# =========================================================
+# 입력 폼 상태 관리
+# =========================================================
+def wkey(prefix: str, col: str) -> str:
+    return f"{prefix}__{col}"
+
+
+def parse_date(s: str) -> date:
+    try:
+        return pd.to_datetime(s).date()
+    except Exception:
+        return date.today()
+
+
+def set_form_state(prefix: str, values: dict = None) -> None:
+    """values에 없는 항목은 기본값으로 채웁니다."""
+    values = values or {}
+    for col in FORM_COLS:
+        spec = FIELDS[col]
+        kind = spec["kind"]
+        raw = values.get(col)
+        raw = clean_cell(raw) if raw is not None else None
+        if raw is None:
+            val = date.today() if kind == "date" else spec["default"]
+        elif kind == "date":
+            val = parse_date(raw) if raw else date.today()
+        elif kind == "pill":
+            val = raw or None
+        else:
+            val = raw
+        st.session_state[wkey(prefix, col)] = val
+
+
+def render_field(prefix: str, col: str) -> str:
+    spec = FIELDS[col]
+    kind = spec["kind"]
+    key = wkey(prefix, col)
+    if kind == "text":
+        return st.text_input(spec["label"], key=key, placeholder=spec["ph"]).strip()
+    if kind == "area":
+        return st.text_area(spec["label"], key=key, height=95, placeholder=spec["ph"]).strip()
+    if kind == "date":
+        return st.date_input(spec["label"], key=key).isoformat()
+    if kind == "select":
+        opts = list(spec["options"])
+        cur = st.session_state.get(key)
+        if cur is not None and cur not in opts:
+            opts = [cur] + opts
+        return st.selectbox(spec["label"], opts, key=key, format_func=lambda x: x or "(미선택)")
+    opts = list(spec["options"])
+    cur = st.session_state.get(key)
+    if cur and cur not in opts:
+        opts.append(cur)
+    return format_pill_value(render_pill_selector(spec["label"], opts, key=key))
+
+
+def render_form(prefix: str) -> dict:
+    values = {}
+    for i, (title, rows) in enumerate(LAYOUT):
+        if i:
+            st.divider()
+        st.subheader(title)
+        for weights, cols in rows:
+            if len(cols) == 1:
+                values[cols[0]] = render_field(prefix, cols[0])
+            else:
+                for container, col in zip(st.columns(weights), cols):
+                    with container:
+                        values[col] = render_field(prefix, col)
+    return values
+
+
+def summary_df(values: dict) -> pd.DataFrame:
+    rows = []
+    for _, layout_rows in LAYOUT:
+        for _, cols in layout_rows:
+            for c in cols:
+                rows.append({"항목": label_of(c), "내용": values.get(c) or "-"})
+    return pd.DataFrame(rows)
+
+
+# ---- 화면 이동 / 상태 콜백 ----
+def goto(page: str) -> None:
+    st.session_state["_goto"] = page
+
+
+def go_edit(rid: str) -> None:
+    st.session_state["edit__select"] = rid
+    st.session_state["edit_loaded_id"] = None
+    st.session_state["page"] = PAGES[2]
+
+
+def copy_to_new(row: dict) -> None:
+    set_form_state("new", {c: row.get(c, "") for c in SETTING_COLS})
+    st.session_state["pending_new"] = None
+    st.session_state["page"] = PAGES[1]
+    st.toast("카메라 세팅값을 가져왔어요. 제목·날씨 등을 입력해 주세요.", icon="📋")
+
+
+def reset_new() -> None:
+    set_form_state("new")
+    st.session_state["pending_new"] = None
+    st.session_state["route_preset"] = ROUTE_PRESETS[0]
+
+
+def clear_state(key: str) -> None:
+    st.session_state[key] = None
+
+
+def reload_edit() -> None:
+    st.session_state["edit_loaded_id"] = None
+    st.session_state["pending_edit"] = None
+
+
+def apply_route_preset() -> None:
+    p = st.session_state.get("route_preset")
+    if p and p != ROUTE_PRESETS[0]:
+        st.session_state[wkey("new", "경로_구간")] = p
+
+
+def flash(kind: str, msg: str) -> None:
+    st.session_state["_flash"] = (kind, msg)
+
+
+# =========================================================
+# 페이지 1. 기록 목록 (첫 화면)
+# =========================================================
+def render_detail(row: dict) -> None:
+    st.markdown(f"### {row['영상제목'] or '(제목 없음)'}")
+    link = row["유튜브_링크"]
+    if link.startswith("http"):
+        st.markdown(f"[▶ YouTube에서 보기]({link})")
+    elif link:
+        st.caption(link)
+    st.markdown(
+        f"**{row['id']}** · 촬영일 {row['촬영일']} · {row['날씨'] or '-'} / {row['시간대'] or '-'}"
+        f" · 기온 {row['기온'] or '-'} · 화질 만족도 **{row['화질_만족도'] or '-'}**"
+    )
+    st.caption(
+        f"경로: {row['경로_구간'] or '-'} | 주행 환경: {row['도로_환경'] or '-'} | "
+        f"도로 상태: {row['도로_상태'] or '-'} | 창문/선팅: {row['창문_선팅'] or '-'}"
+    )
+    left, right = st.columns([1, 1])
+    with left:
+        st.markdown("**📷 카메라 세팅**")
+        st.dataframe(
+            pd.DataFrame(
+                {"항목": [label_of(c) for c in SETTING_COLS], "값": [row[c] or "-" for c in SETTING_COLS]}
+            ),
+            hide_index=True,
+            **STRETCH,
+        )
+    with right:
+        st.markdown("**📝 특이사항**")
+        st.write(row["특이사항"] or "(없음)")
+        st.markdown("**😕 아쉬웠던 점**")
+        st.write(row["아쉬웠던_점"] or "(없음)")
+        st.markdown("**🔧 다음에 바꿔볼 설정**")
+        st.write(row["다음에_바꿔볼_설정"] or "(없음)")
+
+    b1, b2, _ = st.columns([1, 1, 2])
+    b1.button("✏️ 이 기록 수정하기", on_click=go_edit, args=(row["id"],), **STRETCH)
+    b2.button(
+        "📋 이 세팅으로 새 기록 만들기",
+        on_click=copy_to_new,
+        args=(row,),
+        **STRETCH,
+    )
+
+
+def page_list(logs_df: pd.DataFrame) -> None:
+    if logs_df.empty:
+        st.info("아직 저장된 기록이 없습니다. [➕ 새 기록]에서 첫 기록을 남겨보세요.")
+        try:
+            bk = normalize_df(get_conn().read(worksheet=BACKUP_WORKSHEET_NAME, ttl=0))
+        except Exception:
+            bk = pd.DataFrame(columns=COLUMNS)
+        if not bk.empty:
+            st.warning(
+                f"⚠️ 백업 시트에 {len(bk)}건의 기록이 남아 있어요. "
+                "[💾 백업 / 복원] 메뉴에서 되돌릴 수 있습니다."
+            )
+        return
+
+    scores = score_series(logs_df)
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("누적 기록", f"{len(logs_df)}건")
+    m2.metric("최근 촬영일", logs_df["촬영일"].max() or "-")
+    m3.metric("평균 화질 만족도", f"{scores.mean():.1f}점" if scores.notna().any() else "-")
+    m4.metric("YouTube 링크 등록", f"{(logs_df['유튜브_링크'] != '').sum()}건")
+
+    f1, f2, f3, f4 = st.columns([2, 1, 1, 1])
+    with f1:
+        keyword = st.text_input(
+            "🔍 검색 (제목·경로·세팅값·특이사항 등 전체)", placeholder="예: 1/120s, -0.3, 과노출, 올림픽대로"
+        )
+    with f2:
+        weather_filter = st.multiselect("날씨", sorted(w for w in logs_df["날씨"].unique() if w))
+    with f3:
+        time_filter = st.multiselect("시간대", sorted(t for t in logs_df["시간대"].unique() if t))
+    with f4:
+        sort_opt = st.selectbox("정렬", ["최신순", "오래된순", "만족도 높은순"])
+
+    view = logs_df.copy()
+    if weather_filter:
+        view = view[view["날씨"].isin(weather_filter)]
+    if time_filter:
+        view = view[view["시간대"].isin(time_filter)]
+    if keyword.strip():
+        kw = keyword.strip().lower()
+        view = view[view.apply(lambda r: kw in " ".join(r.values.astype(str)).lower(), axis=1)]
+
+    if sort_opt == "최신순":
+        view = view.sort_values(["촬영일", "id"], ascending=[False, False])
+    elif sort_opt == "오래된순":
+        view = view.sort_values(["촬영일", "id"], ascending=[True, True])
+    else:
+        view = (
+            view.assign(_s=score_series(view))
+            .sort_values(["_s", "촬영일"], ascending=[False, False], na_position="last")
+            .drop(columns="_s")
+        )
+    view = view.reset_index(drop=True)
+
+    st.write(f"총 **{len(view)}건** (전체 {len(logs_df)}건)")
+    if view.empty:
+        st.info("조건에 맞는 기록이 없습니다.")
+        return
+
+    selected_id = None
+    try:
+        event = st.dataframe(
+            view[LIST_COLS],
+            **STRETCH,
+            hide_index=True,
+            on_select="rerun",
+            selection_mode="single-row",
+            key="list_table",
+        )
+        if event.selection.rows:
+            selected_id = view.iloc[event.selection.rows[0]]["id"]
+        else:
+            st.caption("👆 표에서 행을 클릭하면 상세 내용이 아래에 나타납니다.")
+    except TypeError:  # 구버전 Streamlit
+        st.dataframe(view[LIST_COLS], **STRETCH, hide_index=True)
+        labels = {r["id"]: f"{r['id']} | {r['촬영일']} | {r['영상제목']}" for _, r in view.iterrows()}
+        selected_id = st.selectbox("상세 보기할 기록", view["id"].tolist(), format_func=lambda r: labels[r])
+
+    if selected_id:
+        st.divider()
+        render_detail(view[view["id"] == selected_id].iloc[0].to_dict())
+
+
+# =========================================================
+# 페이지 2. 새 기록 (입력 → 저장 전 확인 → 저장)
+# =========================================================
+def render_confirm_new(pending: dict, logs_df: pd.DataFrame) -> None:
+    st.subheader("✅ 저장 전 확인")
+    st.info("아래 내용으로 **새 기록이 추가**됩니다. 기존 기록은 절대 바뀌거나 덮어써지지 않아요.")
+
+    c1, c2, c3 = st.columns([2, 1, 1])
+    c1.markdown(f"**영상 제목**  \n{pending['영상제목']}")
+    c2.markdown(f"**촬영일**  \n{pending['촬영일']}")
+    c3.markdown(f"**날씨 / 시간대**  \n{pending['날씨'] or '-'} / {pending['시간대'] or '-'}")
+
+    dup = logs_df[(logs_df["촬영일"] == pending["촬영일"]) & (logs_df["영상제목"] == pending["영상제목"])]
+    if not dup.empty:
+        st.warning(f"같은 날짜·제목의 기록이 이미 있어요 ({', '.join(dup['id'])}). 그래도 새 기록으로 추가할까요?")
+
+    with st.expander("전체 입력 내용 보기", expanded=True):
+        st.dataframe(summary_df(pending), hide_index=True, **STRETCH)
+
+    b1, b2, _ = st.columns([1, 1, 2])
+    if b1.button("✅ 맞아요, 저장", type="primary", **STRETCH):
+        try:
+            with st.spinner("구글 시트에 저장 중..."):
+                rid = add_record(pending, expected_min=len(logs_df))
+        except Exception as e:
+            st.error(f"저장하지 못했습니다: {e}")
+            st.caption("입력한 내용은 그대로 남아 있어요. 잠시 후 다시 눌러 주세요.")
+        else:
+            set_form_state("new")
+            st.session_state["pending_new"] = None
+            st.session_state["route_preset"] = ROUTE_PRESETS[0]
+            flash("success", f"새 기록이 저장되었습니다. (ID: {rid})")
+            goto(PAGES[0])
+            st.rerun()
+    b2.button("← 돌아가서 수정", on_click=clear_state, args=("pending_new",), **STRETCH)
+
+
+def page_new(logs_df: pd.DataFrame) -> None:
+    pending = st.session_state.get("pending_new")
+    if pending:
+        render_confirm_new(pending, logs_df)
+        return
+
+    st.caption(
+        "모든 항목을 입력한 뒤 [저장 전 확인]을 누르세요. 확인 화면에서 한 번 더 점검하고 저장합니다. "
+        "작성 중인 내용은 다른 메뉴를 다녀와도 유지됩니다."
+    )
+    st.selectbox(
+        "자주 가는 주행 코스 불러오기 (선택하면 아래 경로란에 자동 입력)",
+        ROUTE_PRESETS,
+        key="route_preset",
+        on_change=apply_route_preset,
+    )
+    values = render_form("new")
+
+    st.divider()
+    b1, b2, _ = st.columns([1, 1, 2])
+    if b1.button("📝 저장 전 확인", type="primary", **STRETCH):
+        if not values["영상제목"]:
+            st.error("영상 제목은 꼭 입력해 주세요.")
+        else:
+            st.session_state["pending_new"] = values
+            st.rerun()
+    b2.button("🧹 입력 초기화", on_click=reset_new, **STRETCH)
+
+
+# =========================================================
+# 페이지 3. 수정 / 삭제 (별도 챕터)
+# =========================================================
+def render_confirm_edit(pend: dict, logs_df: pd.DataFrame) -> None:
+    st.subheader("✅ 변경 내용 확인")
+    st.info(f"**{pend['id']}** 기록에서 아래 항목만 바뀝니다. 나머지 항목은 그대로 유지돼요.")
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {"항목": label_of(c), "변경 전": o or "(비어 있음)", "변경 후": n or "(비어 있음)"}
+                for c, (o, n) in pend["changes"].items()
+            ]
+        ),
+        hide_index=True,
+        **STRETCH,
+    )
+    b1, b2, _ = st.columns([1, 1, 2])
+    if b1.button("✅ 변경 저장", type="primary", **STRETCH):
+        try:
+            with st.spinner("구글 시트에 저장 중..."):
+                update_record(pend["id"], pend["changes"], expected_min=len(logs_df))
+        except Exception as e:
+            st.error(f"저장하지 못했습니다: {e}")
+        else:
+            st.session_state["pending_edit"] = None
+            st.session_state["edit_loaded_id"] = None
+            flash("success", f"{pend['id']} 기록이 수정되었습니다.")
+            goto(PAGES[0])
+            st.rerun()
+    b2.button("← 돌아가서 계속 수정", on_click=clear_state, args=("pending_edit",), **STRETCH)
+
+
+def page_edit(logs_df: pd.DataFrame) -> None:
+    if logs_df.empty:
+        st.info("수정하거나 삭제할 기록이 없습니다.")
+        return
+
+    ordered = logs_df.sort_values(["촬영일", "id"], ascending=[False, False])
+    ids = ordered["id"].tolist()
+    labels = {r["id"]: f"{r['id']} | {r['촬영일']} | {r['영상제목']}" for _, r in ordered.iterrows()}
+
+    if st.session_state.get("edit__select") not in ids:
+        st.session_state["edit__select"] = ids[0]
+    sel = st.selectbox(
+        "수정할 기록 선택", ids, key="edit__select", format_func=lambda r: labels.get(r, r)
+    )
+    orig = ordered[ordered["id"] == sel].iloc[0].to_dict()
+
+    if st.session_state.get("edit_loaded_id") != sel:
+        set_form_state("edit", orig)
+        st.session_state["edit_loaded_id"] = sel
+        st.session_state["pending_edit"] = None
+
+    pend = st.session_state.get("pending_edit")
+    if pend and pend["id"] == sel:
+        render_confirm_edit(pend, logs_df)
+        return
+
+    st.caption("항목을 고친 뒤 [변경 내용 확인]을 누르면 바뀐 부분만 비교해서 보여주고, 확인 후에 저장됩니다.")
+    values = render_form("edit")
+
+    st.divider()
+    b1, b2, _ = st.columns([1, 1, 2])
+    if b1.button("🔍 변경 내용 확인", type="primary", **STRETCH):
+        if not values["영상제목"]:
+            st.error("영상 제목은 비워둘 수 없어요.")
+        else:
+            changes = {
+                c: (clean_cell(orig.get(c, "")), values[c])
+                for c in FORM_COLS
+                if clean_cell(orig.get(c, "")) != values[c]
+            }
+            if not changes:
+                st.info("바뀐 내용이 없습니다.")
+            else:
+                st.session_state["pending_edit"] = {"id": sel, "changes": changes}
+                st.rerun()
+    b2.button("↩️ 원래 값으로 되돌리기", on_click=reload_edit, **STRETCH)
+
+    with st.expander("🗑️ 이 기록 삭제 (휴지통으로 이동)"):
+        st.write(f"**{labels[sel]}**")
+        st.caption("삭제해도 [💾 백업 / 복원]의 휴지통에서 되살릴 수 있어요.")
+        agree = st.checkbox("이 기록을 삭제합니다", key=f"del_confirm_{sel}")
+        if st.button("🗑️ 삭제 실행", disabled=not agree):
+            try:
+                with st.spinner("삭제 중..."):
+                    delete_record(sel, expected_min=len(logs_df))
+            except Exception as e:
+                st.error(f"삭제하지 못했습니다: {e}")
+            else:
+                st.session_state["edit_loaded_id"] = None
+                flash("warning", f"{sel} 기록을 휴지통으로 옮겼습니다.")
+                goto(PAGES[0])
+                st.rerun()
+
+
+# =========================================================
+# 페이지 4. 통계 · 조건별 세팅 찾기
+# =========================================================
+def page_stats(logs_df: pd.DataFrame) -> None:
+    if logs_df.empty:
+        st.info("기록이 쌓이면 통계가 표시됩니다.")
+        return
+    d = logs_df.copy()
+    d["점수"] = score_series(d)
+    d["월"] = d["촬영일"].str[:7]
+
+    st.markdown("#### 📅 월별 촬영 횟수")
+    st.bar_chart(d[d["월"] != ""].groupby("월").size())
+
+    c1, c2 = st.columns(2)
+    with c1:
+        st.markdown("#### ☁️ 날씨별 평균 만족도")
+        w = d[(d["날씨"] != "") & d["점수"].notna()].groupby("날씨")["점수"].mean()
+        if w.empty:
+            st.caption("데이터가 부족해요.")
+        else:
+            st.bar_chart(w)
+    with c2:
+        st.markdown("#### 🕒 시간대별 평균 만족도")
+        t = d[(d["시간대"] != "") & d["점수"].notna()].groupby("시간대")["점수"].mean()
+        if t.empty:
+            st.caption("데이터가 부족해요.")
+        else:
+            st.bar_chart(t)
+
+    st.divider()
+    st.markdown("#### 🔎 오늘 조건과 비슷했던 과거 세팅 찾기")
+    f1, f2, f3 = st.columns(3)
+    with f1:
+        w_sel = st.selectbox("날씨", ["전체"] + WEATHER_PILLS, key="finder_weather")
+    with f2:
+        t_sel = st.selectbox("시간대", ["전체"] + TIME_SLOT_PILLS, key="finder_time")
+    with f3:
+        env_sel = st.selectbox("주행 환경", ["전체"] + ROAD_ENV_OPTIONS, key="finder_env")
+    res = d
+    if w_sel != "전체":
+        res = res[res["날씨"] == w_sel]
+    if t_sel != "전체":
+        res = res[res["시간대"] == t_sel]
+    if env_sel != "전체":
+        res = res[res["도로_환경"] == env_sel]
+    res = res.sort_values(["점수", "촬영일"], ascending=[False, False], na_position="last")
+    st.caption("만족도가 높았던 순서로 보여드려요.")
+    st.dataframe(
+        res[["id", "촬영일", "영상제목", "화질_만족도", "셔터속도", "ISO_최소_최대", "노출_EV", "화이트밸런스", "아쉬웠던_점"]],
+        hide_index=True,
+        **STRETCH,
+    )
+
+
+# =========================================================
+# 페이지 5. 백업 / 복원
+# =========================================================
+def page_backup(logs_df: pd.DataFrame) -> None:
+    st.subheader("📥 내 데이터 내려받기")
+    d1, d2 = st.columns(2)
+    with d1:
+        st.download_button(
+            "📥 CSV 다운로드",
+            data=logs_df.to_csv(index=False).encode("utf-8-sig"),
+            file_name="driving_camera_logs.csv",
+            mime="text/csv",
+            disabled=logs_df.empty,
+            **STRETCH,
+        )
+    with d2:
+        st.download_button(
+            "📥 JSON 다운로드",
+            data=json.dumps(logs_df.to_dict(orient="records"), ensure_ascii=False, indent=2).encode("utf-8"),
+            file_name="driving_camera_logs.json",
+            mime="application/json",
+            disabled=logs_df.empty,
+            **STRETCH,
+        )
+    st.caption("가끔 CSV를 내려받아 두면 구글 시트에 문제가 생겨도 안심이에요.")
+
+    st.divider()
+    st.subheader("📂 CSV 불러오기 (없는 ID만 추가)")
+    up = st.file_uploader("앞에서 내려받은 CSV 파일", type="csv")
+    if up is not None:
+        try:
+            imp = normalize_df(pd.read_csv(up, dtype=str, encoding="utf-8-sig"))
+            if "id" not in imp.columns or imp.empty:
+                raise ValueError("id 열이 있는 CSV가 아니에요.")
+            new_rows = imp[(imp["id"] != "") & ~imp["id"].isin(logs_df["id"])]
+        except Exception as e:
+            st.error(f"파일을 읽지 못했습니다: {e}")
+        else:
+            st.write(f"파일 {len(imp)}건 중 **새로 추가될 기록: {len(new_rows)}건** (기존 기록은 건드리지 않아요)")
+            if len(new_rows) and st.button("➕ 새 기록만 추가", key="import_btn"):
+                try:
+                    n = merge_records(new_rows, expected_min=len(logs_df))
+                except Exception as e:
+                    st.error(f"추가하지 못했습니다: {e}")
+                else:
+                    flash("success", f"CSV에서 {n}건을 추가했습니다.")
+                    goto(PAGES[0])
+                    st.rerun()
+
+    st.divider()
+    st.subheader("🛟 백업 시트에서 되돌리기")
+    st.caption("저장·수정·삭제할 때마다 '직전 상태'가 logs_backup 시트에 남습니다.")
+    try:
+        bk = normalize_df(get_conn().read(worksheet=BACKUP_WORKSHEET_NAME, ttl=0))
+    except Exception:
+        bk = pd.DataFrame(columns=COLUMNS)
+    st.write(f"현재 기록 **{len(logs_df)}건** / 백업 시트 **{len(bk)}건**")
+    if bk.empty:
+        st.caption("복원할 백업이 아직 없어요.")
+    else:
+        st.warning("복원하면 현재 기록과 백업이 서로 맞바뀝니다. (현재 기록은 백업 시트에 남아요)")
+        ok = st.checkbox("백업 상태로 되돌리는 것을 확인했습니다", key="restore_ok")
+        if st.button("🛟 백업으로 복원", disabled=not ok):
+            try:
+                restore_from_backup(bk, expected_min=0)
+            except Exception as e:
+                st.error(f"복원하지 못했습니다: {e}")
+            else:
+                flash("success", f"백업 {len(bk)}건으로 복원했습니다.")
+                goto(PAGES[0])
+                st.rerun()
+
+    st.divider()
+    st.subheader("🗑️ 휴지통 (삭제한 기록 되살리기)")
+    try:
+        trash = normalize_df(get_conn().read(worksheet=TRASH_WORKSHEET_NAME, ttl=0), TRASH_COLUMNS)
+    except Exception:
+        trash = pd.DataFrame(columns=TRASH_COLUMNS)
+    if trash.empty:
+        st.caption("휴지통이 비어 있어요.")
+    else:
+        t_labels = {
+            i: f"{r['id']} | {r['촬영일']} | {r['영상제목']} (삭제 {r['삭제일시']})" for i, r in trash.iterrows()
+        }
+        pick = st.selectbox("되살릴 기록", list(t_labels.keys()), format_func=lambda i: t_labels[i])
+        if st.button("♻️ 이 기록 복구"):
+            try:
+                rid = restore_from_trash(pick, expected_min=len(logs_df))
+            except Exception as e:
+                st.error(f"복구하지 못했습니다: {e}")
+            else:
+                flash("success", f"기록을 복구했습니다. (ID: {rid})")
+                goto(PAGES[0])
+                st.rerun()
+
+
+# =========================================================
+# 앱 실행
+# =========================================================
 require_password()
-init_form_defaults()
+
+# 화면 이동 요청 처리 (메뉴 위젯이 만들어지기 전에 반영해야 합니다)
+if "_goto" in st.session_state:
+    st.session_state["page"] = st.session_state.pop("_goto")
+if "page" not in st.session_state:
+    st.session_state["page"] = PAGES[0]
+if "new_inited" not in st.session_state:
+    set_form_state("new")
+    st.session_state["new_inited"] = True
+    st.session_state["pending_new"] = None
+    st.session_state["pending_edit"] = None
+    st.session_state["edit_loaded_id"] = None
+
+# 다른 메뉴로 이동해도 작성 중인 입력값이 사라지지 않게 유지
+for _k in list(st.session_state.keys()):
+    if isinstance(_k, str) and _k.startswith(("new__", "edit__")):
+        st.session_state[_k] = st.session_state[_k]
 
 st.title("🚘 4K 60fps POV 주행영상 카메라 세팅 기록장")
-st.caption(
-    f"저장소: Google 스프레드시트 (`{WORKSHEET_NAME}` 및 `{BACKUP_WORKSHEET_NAME}` 자동 백업)"
-)
 
-top_c1, top_c2 = st.columns([1, 1])
-with top_c1:
-    if st.button("🔄 최신 시트 데이터 새로고침", use_container_width=True):
+top1, top2, _ = st.columns([1, 1, 3])
+with top1:
+    if st.button("🔄 새로고침", **STRETCH):
         st.cache_data.clear()
         st.rerun()
-with top_c2:
-    if st.secrets.get("app_password", "") and st.button(
-        "🔒 화면 잠그기", use_container_width=True
-    ):
+with top2:
+    if st.secrets.get("app_password", "") and st.button("🔒 화면 잠그기", **STRETCH):
         st.session_state["authenticated"] = False
         st.rerun()
 
@@ -282,484 +1062,36 @@ try:
     logs_df = load_logs()
 except Exception as e:
     st.error(
-        "Google 스프레드시트 연결에 실패했습니다. `.streamlit/secrets.toml` 설정과 시트 공유 권한을 확인해 주세요."
+        "구글 스프레드시트에서 기록을 읽지 못했습니다. "
+        "데이터 보호를 위해 이 상태에서는 아무것도 저장하지 않습니다."
     )
     st.exception(e)
+    st.caption("`.streamlit/secrets.toml` 설정과 시트 공유 권한을 확인하고, 잠시 후 [🔄 새로고침]을 눌러 주세요.")
+    with st.expander("처음 사용하는 경우에만: logs 시트 만들기"):
+        st.caption("시트에 이미 기록이 있다면 누르지 마세요.")
+        if st.button("logs 시트 새로 만들기"):
+            try:
+                get_conn().create(worksheet=WORKSHEET_NAME, data=pd.DataFrame(columns=COLUMNS))
+                st.cache_data.clear()
+                st.rerun()
+            except Exception as create_err:
+                st.error(f"만들지 못했습니다: {create_err}")
     st.stop()
 
-tab_create, tab_history, tab_manage = st.tabs(
-    ["➕ 새 세팅 기록", "📋 기록 조회 및 검색", "✏️ 수정 / 백업"]
-)
+if "_flash" in st.session_state:
+    _kind, _msg = st.session_state.pop("_flash")
+    getattr(st, _kind)(_msg)
 
-# ---------------------------------------------------------
-# 1. 새 세팅 기록 입력 탭
-# ---------------------------------------------------------
-with tab_create:
-    if not logs_df.empty:
-        st.markdown("**⚡ 이전 기록 세팅 원클릭 복사**")
-        ordered_df = logs_df.sort_values(by=["촬영일", "id"], ascending=[False, False])
-        copy_col1, copy_col2 = st.columns([3, 1])
-        with copy_col1:
-            copy_id = st.selectbox(
-                "복사할 이전 세팅 기록 선택",
-                options=ordered_df["id"].tolist(),
-                format_func=lambda rid: (
-                    f"{rid} | "
-                    f"{ordered_df.loc[ordered_df['id'] == rid, '촬영일'].values[0]} | "
-                    f"{ordered_df.loc[ordered_df['id'] == rid, '날씨'].values[0]} | "
-                    f"{ordered_df.loc[ordered_df['id'] == rid, '영상제목'].values[0]}"
-                ),
-                key="copy_source_id",
-            )
-        with copy_col2:
-            st.write("")
-            if st.button("📋 선택한 기록 세팅 불러오기", use_container_width=True):
-                src_row = ordered_df[ordered_df["id"] == copy_id].iloc[0]
-                apply_record_to_form(src_row)
-                st.toast(f"{copy_id} 세팅값을 불러왔습니다.", icon="📋")
-                st.rerun()
+page = st.radio("메뉴", PAGES, key="page", horizontal=True, label_visibility="collapsed")
+st.divider()
 
-    selected_preset = st.selectbox(
-        "자주 가는 주행 코스 불러오기 (선택 시 아래 경로란에 자동 반영)",
-        options=ROUTE_PRESETS,
-    )
-    if selected_preset != "직접 입력":
-        st.session_state["form_route_info"] = selected_preset
-
-    with st.form("camera_setting_form", clear_on_submit=False):
-        st.subheader("1. 영상 및 주행 기본 정보")
-        c1, c2, c3 = st.columns([2, 1, 1])
-        with c1:
-            video_title = st.text_input(
-                "영상 제목 (영문/국문) *",
-                key="form_video_title",
-                placeholder="예: [4K 60fps] Seoul Gangbyeon Expressway POV Drive to Incheon",
-            )
-        with c2:
-            shoot_date = st.date_input("촬영일", value=date.today())
-        with c3:
-            road_env = st.selectbox(
-                "주행 환경",
-                ROAD_ENV_OPTIONS,
-                key="form_road_env",
-            )
-
-        youtube_url = st.text_input(
-            "YouTube 동영상 링크",
-            key="form_youtube_url",
-            placeholder="예: https://youtu.be/... 또는 https://www.youtube.com/watch?v=...",
-        )
-
-        route_info = st.text_input(
-            "주행 경로 / 상세 구간",
-            key="form_route_info",
-            placeholder="예: 계양IC → 김포아라대교 → 올림픽대로",
-        )
-
-        st.divider()
-        st.subheader("2. 오즈모 액션캠 6 세팅값 (실내 전면유리 뷰 기준)")
-        s1, s2, s3 = st.columns(3)
-        with s1:
-            camera_model = st.text_input("카메라 모델", key="form_camera_model")
-        with s2:
-            res_fps = st.text_input("해상도 / 프레임", key="form_res_fps")
-        with s3:
-            aperture_val = st.text_input(
-                "가변조리개",
-                key="form_aperture_val",
-                placeholder="예: f/2.0, Auto",
-            )
-
-        s4, s5, s6, s7 = st.columns(4)
-        with s4:
-            shutter_speed = st.text_input(
-                "셔터 속도",
-                key="form_shutter_speed",
-                placeholder="예: 1/120s, 1/240s, Auto",
-            )
-        with s5:
-            iso_range = st.text_input(
-                "ISO (고정 또는 최소~최대)",
-                key="form_iso_range",
-                placeholder="예: 100-800, 100-1600",
-            )
-        with s6:
-            ev_val = st.text_input(
-                "EV (노출 보정)",
-                key="form_ev_val",
-                placeholder="예: -0.3, 0.0, +0.3",
-            )
-        with s7:
-            white_balance = st.text_input(
-                "화이트 밸런스 (WB)",
-                key="form_white_balance",
-                placeholder="예: 5200K, 5600K, Auto",
-            )
-
-        s8, s9, s10 = st.columns(3)
-        with s8:
-            color_mode = st.text_input("컬러 모드 / 비트심도", key="form_color_mode")
-        with s9:
-            fov_mode = st.text_input("화각 (FOV)", key="form_fov_mode")
-        with s10:
-            eis_mode = st.text_input("손떨림 보정 (EIS)", key="form_eis_mode")
-
-        st.markdown("**이미지 조정 (텍스쳐 / 노이즈)**")
-        img1, img2 = st.columns(2)
-        with img1:
-            texture_val = st.text_input(
-                "텍스쳐 (Texture)",
-                key="form_texture_val",
-                placeholder="예: 0, -1, +1, Low, Standard",
-            )
-        with img2:
-            noise_val = st.text_input(
-                "노이즈 (Noise Reduction)",
-                key="form_noise_val",
-                placeholder="예: 0, -1, +1, Low, High",
-            )
-
-        m1, m2, m3 = st.columns(3)
-        with m1:
-            filter_mount = st.text_input("필터 / 마운트 조건", key="form_filter_mount")
-        with m2:
-            glare_control = st.selectbox(
-                "대시보드 반사 억제",
-                GLARE_OPTIONS,
-                key="form_glare_control",
-            )
-        with m3:
-            audio_setup = st.selectbox(
-                "오디오 / BGM 방향",
-                AUDIO_OPTIONS,
-                key="form_audio_setup",
-            )
-
-        st.divider()
-        st.subheader("3. 그날의 환경")
-        weather_sel = render_pill_selector(
-            "날씨", WEATHER_PILLS, key="form_weather_pill", multi=False
-        )
-        time_slot_sel = render_pill_selector(
-            "시간대", TIME_SLOT_PILLS, key="form_time_slot_pill", multi=False
-        )
-
-        e1, e2, e3 = st.columns(3)
-        with e1:
-            temp_val = st.text_input(
-                "기온", key="form_temp", placeholder="예: 12°C"
-            )
-        with e2:
-            road_condition = st.text_input(
-                "도로 상태",
-                key="form_road_condition",
-                placeholder="마른 노면, 젖음 등",
-            )
-        with e3:
-            window_tint = st.text_input(
-                "창문 / 선팅",
-                key="form_window_tint",
-                placeholder="선팅 30%, 닦음 등",
-            )
-
-        special_notes = st.text_area(
-            "특이사항",
-            key="form_special_notes",
-            height=100,
-            placeholder="터널 출구 과노출, 빛 반사, 앞차 간격 등 그날 있었던 일",
-        )
-
-        st.divider()
-        st.subheader("4. 결과 평가")
-        satisfaction_sel = render_pill_selector(
-            "화질 만족도",
-            SATISFACTION_PILLS,
-            key="form_satisfaction_pill",
-            multi=False,
-        )
-        regrets = st.text_area(
-            "아쉬웠던 점",
-            key="form_regrets",
-            height=95,
-            placeholder="어두움, 흔들림, 눈부심 등",
-        )
-        next_changes = st.text_area(
-            "다음에 바꿔볼 설정",
-            key="form_next_changes",
-            height=95,
-            placeholder="예: EV를 낮춰서 다시 해보기",
-        )
-
-        submitted = st.form_submit_button("☁️ 구글 시트에 저장", type="primary")
-
-        if submitted:
-            if not video_title.strip():
-                st.error("영상 제목은 꼭 입력해 주세요.")
-            else:
-                new_row = {
-                    "id": next_record_id(logs_df),
-                    "촬영일": shoot_date.isoformat(),
-                    "영상제목": video_title.strip(),
-                    "유튜브_링크": youtube_url.strip(),
-                    "경로_구간": route_info.strip(),
-                    "도로_환경": road_env,
-                    "카메라_모델": camera_model.strip(),
-                    "해상도_프레임": res_fps.strip(),
-                    "가변조리개": aperture_val.strip(),
-                    "셔터속도": shutter_speed.strip(),
-                    "ISO_최소_최대": iso_range.strip(),
-                    "노출_EV": ev_val.strip(),
-                    "화이트밸런스": white_balance.strip(),
-                    "컬러모드": color_mode.strip(),
-                    "텍스쳐_조정": texture_val.strip(),
-                    "노이즈_조정": noise_val.strip(),
-                    "화각_FOV": fov_mode.strip(),
-                    "손떨림보정": eis_mode.strip(),
-                    "필터_마운트": filter_mount.strip(),
-                    "반사_대시보드": glare_control,
-                    "오디오_BGM": audio_setup,
-                    "날씨": format_pill_value(weather_sel),
-                    "시간대": format_pill_value(time_slot_sel),
-                    "기온": temp_val.strip(),
-                    "도로_상태": road_condition.strip(),
-                    "창문_선팅": window_tint.strip(),
-                    "특이사항": special_notes.strip(),
-                    "화질_만족도": format_pill_value(satisfaction_sel),
-                    "아쉬웠던_점": regrets.strip(),
-                    "다음에_바꿔볼_설정": next_changes.strip(),
-                    "등록일시": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                }
-                updated_df = pd.concat(
-                    [logs_df, pd.DataFrame([new_row])], ignore_index=True
-                )
-                save_logs(updated_df)
-                st.success(
-                    f"구글 스프레드시트(`{WORKSHEET_NAME}`, `{BACKUP_WORKSHEET_NAME}`)에 저장되었습니다! (ID: {new_row['id']})"
-                )
-                st.rerun()
-
-# ---------------------------------------------------------
-# 2. 기록 조회 및 검색 탭
-# ---------------------------------------------------------
-with tab_history:
-    st.subheader("저장된 주행 세팅 기록 (현장 세팅 참고)")
-    if logs_df.empty:
-        st.info("아직 저장된 기록이 없습니다. [새 세팅 기록] 탭에서 첫 기록을 남겨보세요.")
-    else:
-        f1, f2, f3 = st.columns([2, 1, 1])
-        with f1:
-            keyword = st.text_input(
-                "검색어 (제목, 링크, 경로, 조리개, 셔터속도, EV, 텍스쳐, 노이즈, 특이사항)",
-                placeholder="예: f/2.0, 1/120s, -0.3, 흐림, 과노출",
-            )
-        with f2:
-            weather_filter = st.multiselect(
-                "날씨 필터",
-                options=sorted([w for w in logs_df["날씨"].unique() if w]),
-            )
-        with f3:
-            time_filter = st.multiselect(
-                "시간대 필터",
-                options=sorted([t for t in logs_df["시간대"].unique() if t]),
-            )
-
-        filtered_df = logs_df.copy()
-        if weather_filter:
-            filtered_df = filtered_df[filtered_df["날씨"].isin(weather_filter)]
-        if time_filter:
-            filtered_df = filtered_df[filtered_df["시간대"].isin(time_filter)]
-        if keyword.strip():
-            kw = keyword.strip().lower()
-            mask = filtered_df.apply(
-                lambda row: kw in " ".join(row.values.astype(str)).lower(), axis=1
-            )
-            filtered_df = filtered_df[mask]
-
-        filtered_df = filtered_df.sort_values(
-            by=["촬영일", "id"], ascending=[False, False]
-        )
-        st.write(f"총 **{len(filtered_df)}건**의 기록")
-        st.dataframe(filtered_df, use_container_width=True, hide_index=True)
-
-        selected_id = st.selectbox(
-            "상세 보기할 기록 선택",
-            options=filtered_df["id"].tolist() if not filtered_df.empty else [],
-            format_func=lambda rid: (
-                f"{rid} | "
-                f"{filtered_df.loc[filtered_df['id'] == rid, '촬영일'].values[0]} | "
-                f"{filtered_df.loc[filtered_df['id'] == rid, '영상제목'].values[0]}"
-            ),
-        )
-        if selected_id:
-            row = filtered_df[filtered_df["id"] == selected_id].iloc[0].to_dict()
-            with st.expander("선택한 기록 상세 보기", expanded=True):
-                st.markdown(f"**영상 제목:** {row['영상제목']}")
-                if row["유튜브_링크"]:
-                    st.markdown(f"**YouTube 링크:** [{row['유튜브_링크']}]({row['유튜브_링크']})")
-                st.markdown(
-                    f"**촬영일:** {row['촬영일']} | **날씨:** {row['날씨']} | **시간대:** {row['시간대']} | **기온:** {row['기온']}"
-                )
-                st.markdown(
-                    f"**도로 상태:** {row['도로_상태']} | **창문/선팅:** {row['창문_선팅']} | **도로 환경:** {row['도로_환경']}"
-                )
-                if row["경로_구간"]:
-                    st.markdown(f"**경로/구간:** {row['경로_구간']}")
-                st.markdown("**카메라 및 촬영 조건**")
-                st.write(
-                    {
-                        "카메라": row["카메라_모델"],
-                        "해상도/프레임": row["해상도_프레임"],
-                        "가변조리개": row["가변조리개"],
-                        "셔터속도": row["셔터속도"],
-                        "ISO": row["ISO_최소_최대"],
-                        "EV": row["노출_EV"],
-                        "화이트밸런스": row["화이트밸런스"],
-                        "컬러모드": row["컬러모드"],
-                        "텍스쳐": row["텍스쳐_조정"],
-                        "노이즈": row["노이즈_조정"],
-                        "화각(FOV)": row["화각_FOV"],
-                        "손떨림보정": row["손떨림보정"],
-                        "필터/마운트": row["필터_마운트"],
-                        "대시보드 반사": row["반사_대시보드"],
-                        "오디오/BGM": row["오디오_BGM"],
-                    }
-                )
-                st.markdown("**그날의 특이사항**")
-                st.write(row["특이사항"] or "(입력된 특이사항 없음)")
-                st.markdown("**결과 평가**")
-                st.write(
-                    {
-                        "화질 만족도": row["화질_만족도"],
-                        "아쉬웠던 점": row["아쉬웠던_점"] or "(없음)",
-                        "다음에 바꿔볼 설정": row["다음에_바꿔볼_설정"] or "(없음)",
-                    }
-                )
-
-# ---------------------------------------------------------
-# 3. 수정 / 삭제 / 백업 탭
-# ---------------------------------------------------------
-with tab_manage:
-    st.subheader("기록 수정 및 삭제")
-    if logs_df.empty:
-        st.info("수정하거나 삭제할 기록이 없습니다.")
-    else:
-        edit_id = st.selectbox(
-            "수정/삭제할 기록 ID 선택",
-            options=logs_df["id"].tolist(),
-            format_func=lambda rid: (
-                f"{rid} | "
-                f"{logs_df.loc[logs_df['id'] == rid, '촬영일'].values[0]} | "
-                f"{logs_df.loc[logs_df['id'] == rid, '영상제목'].values[0]}"
-            ),
-            key="edit_selector",
-        )
-        target_idx = logs_df.index[logs_df["id"] == edit_id][0]
-        target_row = logs_df.loc[target_idx]
-
-        with st.form("edit_record_form"):
-            e_title = st.text_input("영상 제목", value=target_row["영상제목"])
-            e_yt = st.text_input("YouTube 동영상 링크", value=target_row["유튜브_링크"])
-            ec1, ec2, ec3 = st.columns(3)
-            with ec1:
-                e_res = st.text_input("해상도 / 프레임", value=target_row["해상도_프레임"])
-            with ec2:
-                e_aperture = st.text_input("가변조리개", value=target_row["가변조리개"])
-            with ec3:
-                e_ev = st.text_input("EV (노출 보정)", value=target_row["노출_EV"])
-
-            ec4, ec5, ec6 = st.columns(3)
-            with ec4:
-                e_shutter = st.text_input("셔터 속도", value=target_row["셔터속도"])
-            with ec5:
-                e_iso = st.text_input("ISO", value=target_row["ISO_최소_최대"])
-            with ec6:
-                e_wb = st.text_input("화이트 밸런스", value=target_row["화이트밸런스"])
-
-            ec7, ec8, ec9 = st.columns(3)
-            with ec7:
-                e_color = st.text_input("컬러 모드", value=target_row["컬러모드"])
-            with ec8:
-                e_texture = st.text_input("텍스쳐", value=target_row["텍스쳐_조정"])
-            with ec9:
-                e_noise = st.text_input("노이즈", value=target_row["노이즈_조정"])
-
-            ec10, ec11, ec12 = st.columns(3)
-            with ec10:
-                e_weather = st.text_input("날씨", value=target_row["날씨"])
-            with ec11:
-                e_time = st.text_input("시간대", value=target_row["시간대"])
-            with ec12:
-                e_sat = st.text_input("화질 만족도", value=target_row["화질_만족도"])
-
-            ec13, ec14, ec15 = st.columns(3)
-            with ec13:
-                e_temp = st.text_input("기온", value=target_row["기온"])
-            with ec14:
-                e_road_cond = st.text_input("도로 상태", value=target_row["도로_상태"])
-            with ec15:
-                e_tint = st.text_input("창문 / 선팅", value=target_row["창문_선팅"])
-
-            e_notes = st.text_area("특이사항", value=target_row["특이사항"], height=85)
-            e_regrets = st.text_area("아쉬웠던 점", value=target_row["아쉬웠던_점"], height=85)
-            e_next = st.text_area(
-                "다음에 바꿔볼 설정", value=target_row["다음에_바꿔볼_설정"], height=85
-            )
-
-            b1, b2 = st.columns([1, 1])
-            with b1:
-                update_btn = st.form_submit_button("✏️ 변경 내용 저장", type="primary")
-            with b2:
-                delete_btn = st.form_submit_button("🗑️ 이 기록 삭제")
-
-            if update_btn:
-                logs_df.loc[target_idx, "영상제목"] = e_title.strip()
-                logs_df.loc[target_idx, "유튜브_링크"] = e_yt.strip()
-                logs_df.loc[target_idx, "해상도_프레임"] = e_res.strip()
-                logs_df.loc[target_idx, "가변조리개"] = e_aperture.strip()
-                logs_df.loc[target_idx, "셔터속도"] = e_shutter.strip()
-                logs_df.loc[target_idx, "ISO_최소_최대"] = e_iso.strip()
-                logs_df.loc[target_idx, "노출_EV"] = e_ev.strip()
-                logs_df.loc[target_idx, "화이트밸런스"] = e_wb.strip()
-                logs_df.loc[target_idx, "컬러모드"] = e_color.strip()
-                logs_df.loc[target_idx, "텍스쳐_조정"] = e_texture.strip()
-                logs_df.loc[target_idx, "노이즈_조정"] = e_noise.strip()
-                logs_df.loc[target_idx, "날씨"] = e_weather.strip()
-                logs_df.loc[target_idx, "시간대"] = e_time.strip()
-                logs_df.loc[target_idx, "기온"] = e_temp.strip()
-                logs_df.loc[target_idx, "도로_상태"] = e_road_cond.strip()
-                logs_df.loc[target_idx, "창문_선팅"] = e_tint.strip()
-                logs_df.loc[target_idx, "화질_만족도"] = e_sat.strip()
-                logs_df.loc[target_idx, "특이사항"] = e_notes.strip()
-                logs_df.loc[target_idx, "아쉬웠던_점"] = e_regrets.strip()
-                logs_df.loc[target_idx, "다음에_바꿔볼_설정"] = e_next.strip()
-                save_logs(logs_df)
-                st.success(f"{edit_id} 기록이 구글 시트에 수정되었습니다.")
-                st.rerun()
-
-            if delete_btn:
-                logs_df = logs_df.drop(index=target_idx).reset_index(drop=True)
-                save_logs(logs_df)
-                st.warning(f"{edit_id} 기록이 삭제되었습니다.")
-                st.rerun()
-
-    st.divider()
-    st.subheader("데이터 백업 (CSV / JSON 다운로드)")
-    d1, d2 = st.columns(2)
-    with d1:
-        st.download_button(
-            label="📥 CSV 파일 다운로드",
-            data=logs_df.to_csv(index=False, encoding="utf-8-sig").encode("utf-8-sig"),
-            file_name="driving_camera_logs.csv",
-            mime="text/csv",
-            disabled=logs_df.empty,
-        )
-    with d2:
-        st.download_button(
-            label="📥 JSON 파일 다운로드",
-            data=json.dumps(
-                logs_df.to_dict(orient="records"), ensure_ascii=False, indent=2
-            ).encode("utf-8"),
-            file_name="driving_camera_logs.json",
-            mime="application/json",
-            disabled=logs_df.empty,
-        )
+if page == PAGES[0]:
+    page_list(logs_df)
+elif page == PAGES[1]:
+    page_new(logs_df)
+elif page == PAGES[2]:
+    page_edit(logs_df)
+elif page == PAGES[3]:
+    page_stats(logs_df)
+else:
+    page_backup(logs_df)
