@@ -55,10 +55,6 @@ COLUMNS = [
 ]
 TRASH_COLUMNS = COLUMNS + ["삭제일시"]
 
-ROUTE_PRESETS = [
-    "직접 입력",
-]
-
 ROAD_ENV_OPTIONS = ["고속도로/도시고속", "도심/일반도로", "해안/교량", "야간/터널", "혼합"]
 GLARE_OPTIONS = [
     "저반사 패브릭/무광 커버 사용",
@@ -118,11 +114,11 @@ FIELDS = {
     "해상도_프레임": _text("해상도 / 프레임", default="4K 60fps"),
     "가변조리개": _text("가변조리개", "예: f/2.0, Auto"),
     "셔터속도": _text("셔터 속도", "예: 1/120s, 1/240s, Auto", "1/120s"),
-    "ISO_최소_최대": _text("ISO (고정 또는 최소~최대)", "예: 100-1600", "100-1600"),
+    "ISO_최소_최대": _text("ISO (고정 또는 최소~최대)", "예: 100-800", "100-800"),
     "노출_EV": _text("EV (노출 보정)", "예: -0.3, 0.0, +0.3"),
     "화이트밸런스": _text("화이트 밸런스 (WB)", "예: 5200K, Auto", "5200K"),
-    "컬러모드": _text("컬러 모드 / 비트심도", default="보통 10-bit"),
-    "화각_FOV": _text("화각 (FOV)", default="표준(왜곡보정)"),
+    "컬러모드": _text("컬러 모드 / 비트심도", default="10-bit H.265 (D-Log M)"),
+    "화각_FOV": _text("화각 (FOV)", default="Wide (Dewarped)"),
     "손떨림보정": _text("손떨림 보정 (EIS)", default="RockSteady"),
     "텍스쳐_조정": _text("텍스쳐 (Texture)", "예: 0, -1, +1, Low, Standard"),
     "노이즈_조정": _text("노이즈 (Noise Reduction)", "예: 0, -1, +1, Low, High"),
@@ -555,7 +551,6 @@ def copy_to_new(row: dict) -> None:
 def reset_new() -> None:
     set_form_state("new")
     st.session_state["pending_new"] = None
-    st.session_state["route_preset"] = ROUTE_PRESETS[0]
 
 
 def clear_state(key: str) -> None:
@@ -565,12 +560,6 @@ def clear_state(key: str) -> None:
 def reload_edit() -> None:
     st.session_state["edit_loaded_id"] = None
     st.session_state["pending_edit"] = None
-
-
-def apply_route_preset() -> None:
-    p = st.session_state.get("route_preset")
-    if p and p != ROUTE_PRESETS[0]:
-        st.session_state[wkey("new", "경로_구간")] = p
 
 
 def flash(kind: str, msg: str) -> None:
@@ -736,7 +725,6 @@ def render_confirm_new(pending: dict, logs_df: pd.DataFrame) -> None:
         else:
             set_form_state("new")
             st.session_state["pending_new"] = None
-            st.session_state["route_preset"] = ROUTE_PRESETS[0]
             flash("success", f"새 기록이 저장되었습니다. (ID: {rid})")
             goto(PAGES[0])
             st.rerun()
@@ -752,12 +740,6 @@ def page_new(logs_df: pd.DataFrame) -> None:
     st.caption(
         "모든 항목을 입력한 뒤 [저장 전 확인]을 누르세요. 확인 화면에서 한 번 더 점검하고 저장합니다. "
         "작성 중인 내용은 다른 메뉴를 다녀와도 유지됩니다."
-    )
-    st.selectbox(
-        "자주 가는 주행 코스 불러오기 (선택하면 아래 경로란에 자동 입력)",
-        ROUTE_PRESETS,
-        key="route_preset",
-        on_change=apply_route_preset,
     )
     values = render_form("new")
 
