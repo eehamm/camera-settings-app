@@ -13,6 +13,21 @@ st.set_page_config(
     layout="wide",
 )
 
+st.markdown(
+    """
+<style>
+.chips{display:flex;flex-wrap:wrap;gap:.2rem .9rem;font-size:.85rem;margin:.1rem 0 .2rem}
+.chips b{font-weight:600}
+h4{padding:0 !important;margin:0 !important}
+@media (max-width:640px){
+  .block-container{padding:2.4rem .9rem 3rem !important}
+  div[data-testid="stVerticalBlock"]{gap:.6rem}
+}
+</style>
+""",
+    unsafe_allow_html=True,
+)
+
 # =========================================================
 # 기본 설정
 # =========================================================
@@ -79,7 +94,7 @@ _stretch_ok = all(
 )
 STRETCH = {"width": "stretch"} if _stretch_ok else {"use_container_width": True}
 
-PAGES = ["📋 기록 목록", "➕ 새 기록", "✏️ 수정 / 삭제", "📊 통계·세팅 찾기", "💾 백업 / 복원"]
+PAGES = ["📋 목록", "➕ 새기록", "✏️ 수정", "📊 통계", "💾 백업"]
 
 
 # =========================================================
@@ -191,17 +206,15 @@ SETTING_COLS = [
     "오디오_BGM",
 ]
 LIST_COLS = [
-    "id",
     "촬영일",
     "영상제목",
-    "경로_구간",
     "날씨",
     "시간대",
+    "화질_만족도",
     "셔터속도",
     "ISO_최소_최대",
     "노출_EV",
     "화이트밸런스",
-    "화질_만족도",
 ]
 
 
@@ -320,7 +333,7 @@ def require_password() -> None:
     if st.session_state["authenticated"]:
         return
 
-    st.title("🔒 카메라 세팅 기록지 잠금")
+    st.markdown("#### 🔒 카메라 세팅 기록지 잠금")
     st.caption("외부 접속 보호를 위해 비밀번호를 입력하세요.")
     with st.form("auth_form"):
         entered_pw = st.text_input("비밀번호", type="password")
@@ -383,7 +396,7 @@ def commit_logs(old: pd.DataFrame, new: pd.DataFrame, expected_delta: int) -> No
     if len(check) != len(new):
         raise RuntimeError(
             f"저장 후 확인에서 건수가 맞지 않습니다 (기대 {len(new)}건 / 시트 {len(check)}건). "
-            "[💾 백업 / 복원]에서 백업 시트를 확인해 주세요."
+            "[💾 백업]에서 백업 시트를 확인해 주세요."
         )
 
 
@@ -588,7 +601,7 @@ def flash(kind: str, msg: str) -> None:
 # 페이지 1. 기록 목록 (첫 화면)
 # =========================================================
 def render_detail(row: dict) -> None:
-    st.markdown(f"### {row['영상제목'] or '(제목 없음)'}")
+    st.markdown(f"#### {row['영상제목'] or '(제목 없음)'}")
     link = row["유튜브_링크"]
     if link.startswith("http"):
         st.markdown(f"[▶ YouTube에서 보기]({link})")
@@ -632,7 +645,7 @@ def render_detail(row: dict) -> None:
 
 def page_list(logs_df: pd.DataFrame) -> None:
     if logs_df.empty:
-        st.info("아직 저장된 기록이 없습니다. [➕ 새 기록]에서 첫 기록을 남겨보세요.")
+        st.info("아직 저장된 기록이 없습니다. [➕ 새기록]에서 첫 기록을 남겨보세요.")
         try:
             bk = normalize_df(get_conn().read(worksheet=BACKUP_WORKSHEET_NAME, ttl=0))
         except Exception:
@@ -640,28 +653,36 @@ def page_list(logs_df: pd.DataFrame) -> None:
         if not bk.empty:
             st.warning(
                 f"⚠️ 백업 시트에 {len(bk)}건의 기록이 남아 있어요. "
-                "[💾 백업 / 복원] 메뉴에서 되돌릴 수 있습니다."
+                "[💾 백업] 메뉴에서 되돌릴 수 있습니다."
             )
         return
 
     scores = score_series(logs_df)
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("누적 기록", f"{len(logs_df)}건")
-    m2.metric("최근 촬영일", logs_df["촬영일"].max() or "-")
-    m3.metric("평균 화질 만족도", f"{scores.mean():.1f}점" if scores.notna().any() else "-")
-    m4.metric("YouTube 링크 등록", f"{(logs_df['유튜브_링크'] != '').sum()}건")
+    avg = f"{scores.mean():.1f}점" if scores.notna().any() else "-"
+    latest = logs_df["촬영일"].max() or "-"
+    links = int((logs_df["유튜브_링크"] != "").sum())
+    st.markdown(
+        f"<div class='chips'><span>📚 누적 <b>{len(logs_df)}건</b></span>"
+        f"<span>🗓 최근 <b>{latest}</b></span>"
+        f"<span>⭐ 평균 <b>{avg}</b></span>"
+        f"<span>▶ 링크 <b>{links}건</b></span></div>",
+        unsafe_allow_html=True,
+    )
 
-    f1, f2, f3, f4 = st.columns([2, 1, 1, 1])
-    with f1:
-        keyword = st.text_input(
-            "🔍 검색 (제목·경로·세팅값·특이사항 등 전체)", placeholder="예: 1/120s, -0.3, 과노출, 올림픽대로"
+    keyword = st.text_input(
+        "검색",
+        placeholder="🔍 제목·경로·세팅값 검색 (예: 1/120s, -0.3, 올림픽대로)",
+        label_visibility="collapsed",
+    )
+    active = bool(st.session_state.get("flt_weather") or st.session_state.get("flt_time"))
+    with st.expander("⚙️ 필터 · 정렬" + (" (적용 중)" if active else "")):
+        weather_filter = st.multiselect(
+            "날씨", sorted(w for w in logs_df["날씨"].unique() if w), key="flt_weather"
         )
-    with f2:
-        weather_filter = st.multiselect("날씨", sorted(w for w in logs_df["날씨"].unique() if w))
-    with f3:
-        time_filter = st.multiselect("시간대", sorted(t for t in logs_df["시간대"].unique() if t))
-    with f4:
-        sort_opt = st.selectbox("정렬", ["최신순", "오래된순", "만족도 높은순"])
+        time_filter = st.multiselect(
+            "시간대", sorted(t for t in logs_df["시간대"].unique() if t), key="flt_time"
+        )
+        sort_opt = st.selectbox("정렬", ["최신순", "오래된순", "만족도 높은순"], key="flt_sort")
 
     view = logs_df.copy()
     if weather_filter:
@@ -684,7 +705,7 @@ def page_list(logs_df: pd.DataFrame) -> None:
         )
     view = view.reset_index(drop=True)
 
-    st.write(f"총 **{len(view)}건** (전체 {len(logs_df)}건)")
+    st.caption(f"{len(view)}건 표시 (전체 {len(logs_df)}건)")
     if view.empty:
         st.info("조건에 맞는 기록이 없습니다.")
         return
@@ -853,7 +874,7 @@ def page_edit(logs_df: pd.DataFrame) -> None:
 
     with st.expander("🗑️ 이 기록 삭제 (휴지통으로 이동)"):
         st.write(f"**{labels[sel]}**")
-        st.caption("삭제해도 [💾 백업 / 복원]의 휴지통에서 되살릴 수 있어요.")
+        st.caption("삭제해도 [💾 백업]의 휴지통에서 되살릴 수 있어요.")
         agree = st.checkbox("이 기록을 삭제합니다", key=f"del_confirm_{sel}")
         if st.button("🗑️ 삭제 실행", disabled=not agree):
             try:
@@ -1041,7 +1062,8 @@ for _k in list(st.session_state.keys()):
     if isinstance(_k, str) and _k.startswith(("new__", "edit__")):
         st.session_state[_k] = st.session_state[_k]
 
-st.title("🚘 카메라 세팅 기록지")
+
+st.markdown("#### 🚘 카메라 세팅 기록지")
 
 try:
     logs_df = load_logs()
@@ -1067,8 +1089,16 @@ if "_flash" in st.session_state:
     _kind, _msg = st.session_state.pop("_flash")
     getattr(st, _kind)(_msg)
 
-page = st.radio("메뉴", PAGES, key="page", horizontal=True, label_visibility="collapsed")
-st.divider()
+if st.session_state.get("page") not in PAGES:  # 같은 메뉴를 다시 눌러 선택이 풀려도 현재 화면 유지
+    st.session_state["page"] = st.session_state.get("_last_page", PAGES[0])
+if hasattr(st, "segmented_control"):
+    page = st.segmented_control(
+        "메뉴", PAGES, key="page", selection_mode="single", label_visibility="collapsed"
+    )
+else:
+    page = st.radio("메뉴", PAGES, key="page", horizontal=True, label_visibility="collapsed")
+page = page or st.session_state["page"]
+st.session_state["_last_page"] = page
 
 if page == PAGES[0]:
     page_list(logs_df)
