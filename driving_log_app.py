@@ -1,4 +1,5 @@
 import hmac
+import html
 import inspect
 import json
 from datetime import date, datetime
@@ -16,12 +17,13 @@ st.set_page_config(
 st.markdown(
     """
 <style>
-.chips{display:flex;flex-wrap:wrap;gap:.2rem .9rem;font-size:.85rem;margin:.1rem 0 .2rem}
+.app-title{font-size:1.2rem;font-weight:700;line-height:1.5;margin:0 0 .6rem}
+.sec{font-size:1.05rem;font-weight:700;line-height:1.4;margin:.5rem 0 .1rem}
+.chips{display:flex;flex-wrap:wrap;gap:.2rem .9rem;font-size:.85rem;margin:.1rem 0 .3rem}
 .chips b{font-weight:600}
-h4{padding:0 !important;margin:0 !important}
+[data-testid="stDivider"] hr{margin:.5rem 0 !important}
 @media (max-width:640px){
-  .block-container{padding:2.4rem .9rem 3rem !important}
-  div[data-testid="stVerticalBlock"]{gap:.6rem}
+  .block-container{padding:4.5rem .9rem 3rem !important}
 }
 </style>
 """,
@@ -94,7 +96,12 @@ _stretch_ok = all(
 )
 STRETCH = {"width": "stretch"} if _stretch_ok else {"use_container_width": True}
 
-PAGES = ["📋 목록", "➕ 새기록", "✏️ 수정", "📊 통계", "💾 백업"]
+def section(title: str) -> None:
+    """모바일에서도 과하게 크지 않은 소제목"""
+    st.markdown(f"<div class='sec'>{html.escape(title)}</div>", unsafe_allow_html=True)
+
+
+PAGES = ["목록", "새기록", "수정", "통계", "백업"]
 
 
 # =========================================================
@@ -333,7 +340,7 @@ def require_password() -> None:
     if st.session_state["authenticated"]:
         return
 
-    st.markdown("#### 🔒 카메라 세팅 기록지 잠금")
+    st.markdown("<div class='app-title'>🔒 카메라 세팅 기록지 잠금</div>", unsafe_allow_html=True)
     st.caption("외부 접속 보호를 위해 비밀번호를 입력하세요.")
     with st.form("auth_form"):
         entered_pw = st.text_input("비밀번호", type="password")
@@ -396,7 +403,7 @@ def commit_logs(old: pd.DataFrame, new: pd.DataFrame, expected_delta: int) -> No
     if len(check) != len(new):
         raise RuntimeError(
             f"저장 후 확인에서 건수가 맞지 않습니다 (기대 {len(new)}건 / 시트 {len(check)}건). "
-            "[💾 백업]에서 백업 시트를 확인해 주세요."
+            "[백업]에서 백업 시트를 확인해 주세요."
         )
 
 
@@ -541,7 +548,7 @@ def render_form(prefix: str) -> dict:
     for i, (title, rows) in enumerate(LAYOUT):
         if i:
             st.divider()
-        st.subheader(title)
+        section(title)
         for weights, cols in rows:
             if len(cols) == 1:
                 values[cols[0]] = render_field(prefix, cols[0])
@@ -601,7 +608,7 @@ def flash(kind: str, msg: str) -> None:
 # 페이지 1. 기록 목록 (첫 화면)
 # =========================================================
 def render_detail(row: dict) -> None:
-    st.markdown(f"#### {row['영상제목'] or '(제목 없음)'}")
+    section(row["영상제목"] or "(제목 없음)")
     link = row["유튜브_링크"]
     if link.startswith("http"):
         st.markdown(f"[▶ YouTube에서 보기]({link})")
@@ -645,7 +652,7 @@ def render_detail(row: dict) -> None:
 
 def page_list(logs_df: pd.DataFrame) -> None:
     if logs_df.empty:
-        st.info("아직 저장된 기록이 없습니다. [➕ 새기록]에서 첫 기록을 남겨보세요.")
+        st.info("아직 저장된 기록이 없습니다. [새기록]에서 첫 기록을 남겨보세요.")
         try:
             bk = normalize_df(get_conn().read(worksheet=BACKUP_WORKSHEET_NAME, ttl=0))
         except Exception:
@@ -653,7 +660,7 @@ def page_list(logs_df: pd.DataFrame) -> None:
         if not bk.empty:
             st.warning(
                 f"⚠️ 백업 시트에 {len(bk)}건의 기록이 남아 있어요. "
-                "[💾 백업] 메뉴에서 되돌릴 수 있습니다."
+                "[백업] 메뉴에서 되돌릴 수 있습니다."
             )
         return
 
@@ -738,7 +745,7 @@ def page_list(logs_df: pd.DataFrame) -> None:
 # 페이지 2. 새 기록 (입력 → 저장 전 확인 → 저장)
 # =========================================================
 def render_confirm_new(pending: dict, logs_df: pd.DataFrame) -> None:
-    st.subheader("✅ 저장 전 확인")
+    section("✅ 저장 전 확인")
     st.info("아래 내용으로 **새 기록이 추가**됩니다. 기존 기록은 절대 바뀌거나 덮어써지지 않아요.")
 
     c1, c2, c3 = st.columns([2, 1, 1])
@@ -797,7 +804,7 @@ def page_new(logs_df: pd.DataFrame) -> None:
 # 페이지 3. 수정 / 삭제 (별도 챕터)
 # =========================================================
 def render_confirm_edit(pend: dict, logs_df: pd.DataFrame) -> None:
-    st.subheader("✅ 변경 내용 확인")
+    section("✅ 변경 내용 확인")
     st.info(f"**{pend['id']}** 기록에서 아래 항목만 바뀝니다. 나머지 항목은 그대로 유지돼요.")
     st.dataframe(
         pd.DataFrame(
@@ -874,7 +881,7 @@ def page_edit(logs_df: pd.DataFrame) -> None:
 
     with st.expander("🗑️ 이 기록 삭제 (휴지통으로 이동)"):
         st.write(f"**{labels[sel]}**")
-        st.caption("삭제해도 [💾 백업]의 휴지통에서 되살릴 수 있어요.")
+        st.caption("삭제해도 [백업]의 휴지통에서 되살릴 수 있어요.")
         agree = st.checkbox("이 기록을 삭제합니다", key=f"del_confirm_{sel}")
         if st.button("🗑️ 삭제 실행", disabled=not agree):
             try:
@@ -900,19 +907,19 @@ def page_stats(logs_df: pd.DataFrame) -> None:
     d["점수"] = score_series(d)
     d["월"] = d["촬영일"].str[:7]
 
-    st.markdown("#### 📅 월별 촬영 횟수")
+    section("📅 월별 촬영 횟수")
     st.bar_chart(d[d["월"] != ""].groupby("월").size())
 
     c1, c2 = st.columns(2)
     with c1:
-        st.markdown("#### ☁️ 날씨별 평균 만족도")
+        section("☁️ 날씨별 평균 만족도")
         w = d[(d["날씨"] != "") & d["점수"].notna()].groupby("날씨")["점수"].mean()
         if w.empty:
             st.caption("데이터가 부족해요.")
         else:
             st.bar_chart(w)
     with c2:
-        st.markdown("#### 🕒 시간대별 평균 만족도")
+        section("🕒 시간대별 평균 만족도")
         t = d[(d["시간대"] != "") & d["점수"].notna()].groupby("시간대")["점수"].mean()
         if t.empty:
             st.caption("데이터가 부족해요.")
@@ -920,7 +927,7 @@ def page_stats(logs_df: pd.DataFrame) -> None:
             st.bar_chart(t)
 
     st.divider()
-    st.markdown("#### 🔎 오늘 조건과 비슷했던 과거 세팅 찾기")
+    section("🔎 오늘 조건과 비슷했던 과거 세팅 찾기")
     f1, f2, f3 = st.columns(3)
     with f1:
         w_sel = st.selectbox("날씨", ["전체"] + WEATHER_PILLS, key="finder_weather")
@@ -948,7 +955,7 @@ def page_stats(logs_df: pd.DataFrame) -> None:
 # 페이지 5. 백업 / 복원
 # =========================================================
 def page_backup(logs_df: pd.DataFrame) -> None:
-    st.subheader("📥 내 데이터 내려받기")
+    section("📥 내 데이터 내려받기")
     d1, d2 = st.columns(2)
     with d1:
         st.download_button(
@@ -971,7 +978,7 @@ def page_backup(logs_df: pd.DataFrame) -> None:
     st.caption("가끔 CSV를 내려받아 두면 구글 시트에 문제가 생겨도 안심이에요.")
 
     st.divider()
-    st.subheader("📂 CSV 불러오기 (없는 ID만 추가)")
+    section("📂 CSV 불러오기 (없는 ID만 추가)")
     up = st.file_uploader("앞에서 내려받은 CSV 파일", type="csv")
     if up is not None:
         try:
@@ -994,7 +1001,7 @@ def page_backup(logs_df: pd.DataFrame) -> None:
                     st.rerun()
 
     st.divider()
-    st.subheader("🛟 백업 시트에서 되돌리기")
+    section("🛟 백업 시트에서 되돌리기")
     st.caption("저장·수정·삭제할 때마다 '직전 상태'가 logs_backup 시트에 남습니다.")
     try:
         bk = normalize_df(get_conn().read(worksheet=BACKUP_WORKSHEET_NAME, ttl=0))
@@ -1017,7 +1024,7 @@ def page_backup(logs_df: pd.DataFrame) -> None:
                 st.rerun()
 
     st.divider()
-    st.subheader("🗑️ 휴지통 (삭제한 기록 되살리기)")
+    section("🗑️ 휴지통 (삭제한 기록 되살리기)")
     try:
         trash = normalize_df(get_conn().read(worksheet=TRASH_WORKSHEET_NAME, ttl=0), TRASH_COLUMNS)
     except Exception:
@@ -1063,7 +1070,7 @@ for _k in list(st.session_state.keys()):
         st.session_state[_k] = st.session_state[_k]
 
 
-st.markdown("#### 🚘 카메라 세팅 기록지")
+st.markdown("<div class='app-title'>🚘 카메라 세팅 기록지</div>", unsafe_allow_html=True)
 
 try:
     logs_df = load_logs()
