@@ -8,7 +8,7 @@ import streamlit as st
 from streamlit_gsheets import GSheetsConnection
 
 st.set_page_config(
-    page_title="주행영상 카메라 세팅 기록장",
+    page_title="카메라 세팅 기록지",
     page_icon="🚘",
     layout="wide",
 )
@@ -249,6 +249,22 @@ def clean_cell(v) -> str:
     return s
 
 
+def format_ev(s: str) -> str:
+    """구글 시트가 '+0.3'을 숫자 0.3으로 바꿔 돌려줘도 '+0.3'으로 보이게 합니다."""
+    if not s:
+        return s
+    try:
+        v = float(s)
+    except ValueError:
+        return s  # 'Auto' 같은 글자는 그대로
+    if v == 0:
+        return "0.0"
+    txt = f"{abs(v):g}"
+    if "." not in txt and "e" not in txt:
+        txt += ".0"
+    return ("+" if v > 0 else "-") + txt
+
+
 def normalize_date(s: str) -> str:
     if not s:
         return ""
@@ -271,6 +287,8 @@ def normalize_df(df, columns=None) -> pd.DataFrame:
     out = mapper(clean_cell)
     if "촬영일" in out.columns:
         out["촬영일"] = out["촬영일"].map(normalize_date)
+    if "노출_EV" in out.columns:
+        out["노출_EV"] = out["노출_EV"].map(format_ev)
     out = out[~(out == "").all(axis=1)]  # 완전히 빈 줄만 제거
     return out.reset_index(drop=True)
 
@@ -302,7 +320,7 @@ def require_password() -> None:
     if st.session_state["authenticated"]:
         return
 
-    st.title("🔒 주행영상 세팅 기록장 잠금")
+    st.title("🔒 카메라 세팅 기록지 잠금")
     st.caption("외부 접속 보호를 위해 비밀번호를 입력하세요.")
     with st.form("auth_form"):
         entered_pw = st.text_input("비밀번호", type="password")
@@ -328,7 +346,7 @@ def get_conn() -> GSheetsConnection:
 
 
 def load_logs(fresh: bool = False) -> pd.DataFrame:
-    raw = get_conn().read(worksheet=WORKSHEET_NAME, ttl=0 if fresh else 60)
+    raw = get_conn().read(worksheet=WORKSHEET_NAME, ttl=0 if fresh else 15)
     return normalize_df(raw)
 
 
@@ -337,7 +355,7 @@ def fresh_logs_for_write(expected_min_rows: int) -> pd.DataFrame:
     if len(old) < expected_min_rows:
         raise RuntimeError(
             f"시트에서 읽은 기록 수({len(old)}건)가 화면 기준({expected_min_rows}건)보다 적어 "
-            "안전을 위해 저장을 중단했습니다. [🔄 새로고침] 후 다시 시도해 주세요."
+            "안전을 위해 저장을 중단했습니다. 페이지를 새로고침(F5)한 뒤 다시 시도해 주세요."
         )
     return old
 
@@ -1023,17 +1041,7 @@ for _k in list(st.session_state.keys()):
     if isinstance(_k, str) and _k.startswith(("new__", "edit__")):
         st.session_state[_k] = st.session_state[_k]
 
-st.title("🚘 4K 60fps POV 주행영상 카메라 세팅 기록장")
-
-top1, top2, _ = st.columns([1, 1, 3])
-with top1:
-    if st.button("🔄 새로고침", **STRETCH):
-        st.cache_data.clear()
-        st.rerun()
-with top2:
-    if st.secrets.get("app_password", "") and st.button("🔒 화면 잠그기", **STRETCH):
-        st.session_state["authenticated"] = False
-        st.rerun()
+st.title("🚘 카메라 세팅 기록지")
 
 try:
     logs_df = load_logs()
@@ -1043,7 +1051,7 @@ except Exception as e:
         "데이터 보호를 위해 이 상태에서는 아무것도 저장하지 않습니다."
     )
     st.exception(e)
-    st.caption("`.streamlit/secrets.toml` 설정과 시트 공유 권한을 확인하고, 잠시 후 [🔄 새로고침]을 눌러 주세요.")
+    st.caption("`.streamlit/secrets.toml` 설정과 시트 공유 권한을 확인하고, 잠시 후 페이지를 새로고침(F5)해 주세요.")
     with st.expander("처음 사용하는 경우에만: logs 시트 만들기"):
         st.caption("시트에 이미 기록이 있다면 누르지 마세요.")
         if st.button("logs 시트 새로 만들기"):
