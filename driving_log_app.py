@@ -21,8 +21,9 @@ st.markdown(
 .sec{font-size:1.05rem;font-weight:700;line-height:1.4;margin:.5rem 0 .1rem}
 .chips{display:flex;flex-wrap:wrap;gap:.2rem .9rem;font-size:.85rem;margin:.1rem 0 .3rem}
 .chips b{font-weight:600}
-.c-top{display:flex;justify-content:space-between;gap:.5rem;font-size:.8rem;opacity:.75}
-.c-title{font-weight:600;line-height:1.4;margin:.15rem 0 .3rem}
+.kv{width:100%;border-collapse:collapse;font-size:.86rem}
+.kv td{padding:.32rem .4rem;border-bottom:1px solid rgba(128,128,128,.25);vertical-align:top;word-break:break-word}
+.kv td:first-child{opacity:.7;white-space:nowrap;width:34%}
 [data-testid="stDivider"] hr{margin:.5rem 0 !important}
 @media (max-width:640px){
   .block-container{padding:4.5rem .9rem 3rem !important}
@@ -97,6 +98,15 @@ _stretch_ok = all(
     for fn in (st.button, st.dataframe, st.download_button)
 )
 STRETCH = {"width": "stretch"} if _stretch_ok else {"use_container_width": True}
+
+def kv_table(labels, values) -> None:
+    """스크롤 없이 전부 펼쳐 보이는 '항목 / 값' 표"""
+    rows = "".join(
+        f"<tr><td>{html.escape(str(l))}</td><td>{html.escape(str(v) if v else '-')}</td></tr>"
+        for l, v in zip(labels, values)
+    )
+    st.markdown(f"<table class='kv'>{rows}</table>", unsafe_allow_html=True)
+
 
 def section(title: str) -> None:
     """모바일에서도 과하게 크지 않은 소제목"""
@@ -214,6 +224,19 @@ SETTING_COLS = [
     "반사_대시보드",
     "오디오_BGM",
 ]
+LIST_COLS = [
+    "촬영일",
+    "영상제목",
+    "날씨",
+    "시간대",
+    "화질_만족도",
+    "셔터속도",
+    "ISO_최소_최대",
+    "노출_EV",
+    "화이트밸런스",
+]
+
+
 def label_of(col: str) -> str:
     if col in FIELDS:
         return FIELDS[col]["label"].replace(" *", "")
@@ -589,41 +612,6 @@ def reload_edit() -> None:
     st.session_state["pending_edit"] = None
 
 
-def toggle_detail(rid: str) -> None:
-    st.session_state["detail_id"] = None if st.session_state.get("detail_id") == rid else rid
-
-
-def more_items() -> None:
-    st.session_state["list_limit"] = st.session_state.get("list_limit", 20) + 20
-
-
-def render_card(row: dict) -> None:
-    """표 대신 카드 형태 — 가로 스크롤 없이 수치가 모두 보입니다."""
-    nums = [
-        ("조리개", "가변조리개"),
-        ("셔터", "셔터속도"),
-        ("ISO", "ISO_최소_최대"),
-        ("EV", "노출_EV"),
-        ("WB", "화이트밸런스"),
-        ("텍스쳐", "텍스쳐_조정"),
-        ("노이즈", "노이즈_조정"),
-    ]
-    chips = "".join(
-        f"<span>{lab} <b>{html.escape(row[c])}</b></span>" for lab, c in nums if row[c]
-    )
-    meta = " · ".join(
-        x
-        for x in [row["날씨"], row["시간대"], f"⭐ {row['화질_만족도']}" if row["화질_만족도"] else ""]
-        if x
-    )
-    st.markdown(
-        f"<div class='c-top'><span>{html.escape(row['촬영일'])}</span><span>{html.escape(meta)}</span></div>"
-        f"<div class='c-title'>{html.escape(row['영상제목'] or '(제목 없음)')}</div>"
-        f"<div class='chips'>{chips}</div>",
-        unsafe_allow_html=True,
-    )
-
-
 def flash(kind: str, msg: str) -> None:
     st.session_state["_flash"] = (kind, msg)
 
@@ -632,6 +620,7 @@ def flash(kind: str, msg: str) -> None:
 # 페이지 1. 기록 목록 (첫 화면)
 # =========================================================
 def render_detail(row: dict) -> None:
+    section(row["영상제목"] or "(제목 없음)")
     link = row["유튜브_링크"]
     if link.startswith("http"):
         st.markdown(f"[▶ YouTube에서 보기]({link})")
@@ -648,13 +637,7 @@ def render_detail(row: dict) -> None:
     left, right = st.columns([1, 1])
     with left:
         st.markdown("**📷 카메라 세팅**")
-        st.dataframe(
-            pd.DataFrame(
-                {"항목": [label_of(c) for c in SETTING_COLS], "값": [row[c] or "-" for c in SETTING_COLS]}
-            ),
-            hide_index=True,
-            **STRETCH,
-        )
+        kv_table([label_of(c) for c in SETTING_COLS], [row[c] for c in SETTING_COLS])
     with right:
         st.markdown("**📝 특이사항**")
         st.write(row["특이사항"] or "(없음)")
@@ -740,25 +723,28 @@ def page_list(logs_df: pd.DataFrame) -> None:
         st.info("조건에 맞는 기록이 없습니다.")
         return
 
-    limit = st.session_state.get("list_limit", 20)
-    open_id = st.session_state.get("detail_id")
-    for _, r in view.head(limit).iterrows():
-        row = r.to_dict()
-        opened = row["id"] == open_id
-        with st.container(border=True):
-            render_card(row)
-            st.button(
-                "닫기 ▲" if opened else "상세 보기 ▼",
-                key=f"open_{row['id']}",
-                on_click=toggle_detail,
-                args=(row["id"],),
-                **STRETCH,
-            )
-            if opened:
-                st.divider()
-                render_detail(row)
-    if len(view) > limit:
-        st.button(f"더 보기 ({len(view) - limit}건 남음)", on_click=more_items, **STRETCH)
+    selected_id = None
+    try:
+        event = st.dataframe(
+            view[LIST_COLS],
+            **STRETCH,
+            hide_index=True,
+            on_select="rerun",
+            selection_mode="single-row",
+            key="list_table",
+        )
+        if event.selection.rows:
+            selected_id = view.iloc[event.selection.rows[0]]["id"]
+        else:
+            st.caption("👆 표에서 행을 클릭하면 상세 내용이 아래에 나타납니다.")
+    except TypeError:  # 구버전 Streamlit
+        st.dataframe(view[LIST_COLS], **STRETCH, hide_index=True)
+        labels = {r["id"]: f"{r['id']} | {r['촬영일']} | {r['영상제목']}" for _, r in view.iterrows()}
+        selected_id = st.selectbox("상세 보기할 기록", view["id"].tolist(), format_func=lambda r: labels[r])
+
+    if selected_id:
+        st.divider()
+        render_detail(view[view["id"] == selected_id].iloc[0].to_dict())
 
 
 # =========================================================
@@ -778,7 +764,8 @@ def render_confirm_new(pending: dict, logs_df: pd.DataFrame) -> None:
         st.warning(f"같은 날짜·제목의 기록이 이미 있어요 ({', '.join(dup['id'])}). 그래도 새 기록으로 추가할까요?")
 
     with st.expander("전체 입력 내용 보기", expanded=True):
-        st.dataframe(summary_df(pending), hide_index=True, **STRETCH)
+        sdf = summary_df(pending)
+        kv_table(sdf["항목"].tolist(), [v if v != "-" else "" for v in sdf["내용"]])
 
     b1, b2, _ = st.columns([1, 1, 2])
     if b1.button("✅ 맞아요, 저장", type="primary", **STRETCH):
